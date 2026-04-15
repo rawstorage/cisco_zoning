@@ -143,6 +143,8 @@ esx01_HBA1_0949_OR1C_0    (HBA1 <-> OR-1C:0)
 
 ## Requirements
 
+Minimum Unisphere for PowerMax version: 10.3
+
 ### Ansible Collections
 
 ```bash
