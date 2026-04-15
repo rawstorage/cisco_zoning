@@ -4,7 +4,7 @@
 # Automated FC SAN zoning: Dell OpenManage HBA discovery + PowerMax port
 # group lookup + Cisco MDS zone configuration.
 #
-# Author: paule.martin@dell.com
+# Author: @rawstorage
 # =============================================================================
 
 ## Overview
