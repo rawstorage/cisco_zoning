@@ -2,7 +2,8 @@
 galaxy_info:
   role_name: san_zoning
   namespace: dell
-  author: paule.martin@dell.com
+  author: @rawstorage
+  version: "1.0.0"
   description: >-
     Automated FC SAN provisioning and zoning workflow: gather online HBA
     ports from Dell OpenManage (iDRAC), create the host on PowerMax with
