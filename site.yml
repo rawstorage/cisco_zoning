@@ -1,0 +1,113 @@
+---
+# =============================================================================
+# SAN Zoning - Example Site Playbook
+# =============================================================================
+# This playbook demonstrates how to use the san_zoning role to automate
+# end-to-end FC SAN zoning from Dell OpenManage HBA discovery through
+# PowerMax port group lookup to Cisco MDS zone configuration.
+#
+# Dual-Fabric Support (SAN-A / SAN-B):
+#   Put both MDS switches in the mds_switches inventory group. The role
+#   runs once per switch and automatically queries each switch's FLOGI
+#   database to discover which HBAs and storage ports are logged in.
+#   Zones are only created between ports on the same fabric.
+#
+#   Example inventory for dual-fabric:
+#
+#     all:
+#       children:
+#         mds_switches:
+#           hosts:
+#             SAN-A:
+#               ansible_host: 10.0.0.200
+#               ansible_network_os: cisco.nxos.nxos
+#               ansible_connection: ansible.netcommon.network_cli
+#               ansible_user: admin
+#               ansible_password: "{{ vault_mds_password }}"
+#               ansible_become: true
+#               ansible_become_method: enable
+#               zoneset_name: "fabric_a_zoneset"  # per-switch zoneset
+#             SAN-B:
+#               ansible_host: 10.0.0.201
+#               ansible_network_os: cisco.nxos.nxos
+#               ansible_connection: ansible.netcommon.network_cli
+#               ansible_user: admin
+#               ansible_password: "{{ vault_mds_password }}"
+#               ansible_become: true
+#               ansible_become_method: enable
+#               zoneset_name: "fabric_b_zoneset"  # per-switch zoneset
+#
+# Single-switch setups continue to work unchanged (put one host in inventory).
+#
+# By default the role runs in INTERACTIVE mode:
+#   - Gathers data, builds a zone plan, shows the full proposed NX-OS config
+#   - Saves the config to a file for review
+#   - Pauses for operator confirmation before applying
+#
+# Set auto_apply: true to skip the confirmation prompt (for trusted/CI runs).
+#
+# Prerequisites:
+#   ansible-galaxy collection install dellemc.openmanage
+#   ansible-galaxy collection install dellemc.powermax
+#   ansible-galaxy collection install cisco.nxos
+#   ansible-galaxy collection install ansible.netcommon
+#
+# Usage:
+#   # Interactive (default) - review plan then confirm
+#   ansible-playbook site.yml -i inventory.yml
+#
+#   # Auto-apply - skip confirmation prompt
+#   ansible-playbook site.yml -i inventory.yml -e auto_apply=true
+#
+#   # Verbose - see all debug output including raw API responses
+#   ansible-playbook site.yml -i inventory.yml -v
+#
+#   # Dry-run - Ansible check mode (no changes pushed to MDS)
+#   ansible-playbook site.yml -i inventory.yml --check --diff
+#
+#   # Disable FLOGI filtering (revert to original all-combinations behaviour)
+#   ansible-playbook site.yml -i inventory.yml -e filter_by_switch_logins=false
+# =============================================================================
+
+- name: Automated FC SAN Zoning
+  hosts: mds_switches
+  gather_facts: false
+  collections:
+    - cisco.nxos
+    - dellemc.openmanage
+
+  roles:
+    - role: san_zoning
+      vars:
+        # --- Execution Mode ---
+        # false (default): show plan, prompt for confirmation, then apply
+        # true:            show plan, apply immediately (no prompt)
+        auto_apply: false
+
+        # --- Fabric Login Filtering ---
+        # true (default):  query FLOGI database, only zone logged-in ports
+        # false:           create zones for ALL HBA x port combinations
+        filter_by_switch_logins: true
+
+        # --- Dell OpenManage / iDRAC ---
+        idrac_host: "10.0.0.100"
+        idrac_user: "root"
+        idrac_password: "{{ vault_idrac_password }}"
+        server_name: "esx01"
+
+        # --- Dell PowerMax / Unisphere ---
+        unisphere_host: "192.168.1.100"
+        unisphere_port: 8443
+        unisphere_user: "smc"
+        unisphere_password: "{{ vault_unisphere_password }}"
+        unisphere_verifycert: false
+        powermax_serial: "000120200949"
+        powermax_port_group: "GKs_PG"
+        powermax_host_name: "esx01"  # Host object on PowerMax (defaults to server_name)
+
+        # --- Cisco MDS ---
+        # Note: zoneset_name and mds_vsan_id can also be set per-switch
+        # via host_vars in the inventory (see example above).
+        mds_vsan_id: 100
+        zoneset_name: "prod_zoneset"
+        zoneset_action: "activate"
