@@ -7,6 +7,18 @@
 # Author: @rawstorage
 # =============================================================================
 
+## Disclaimer
+
+This Ansible role is provided as an example implementation for reference 
+purposes only. Users are responsible for thoroughly testing the role in a safe, 
+isolated environment before applying it to production systems. You must fully 
+understand the potential consequences and risks associated with automated SAN 
+zoning operations, including but not limited to data availability, 
+storage connectivity, and network configuration changes. 
+The author accepts no liability for any damages, data loss, 
+service disruptions, or other consequences resulting from the use or 
+modification of this role. Use at your own risk.
+
 ## Overview
 
 This Ansible role automates the complete FC SAN provisioning and zoning workflow:
@@ -42,6 +54,8 @@ This Ansible role automates the complete FC SAN provisioning and zoning workflow
 
 7. **Configure Cisco MDS** - Pushes device-aliases, zones, and zoneset
    updates to a Cisco MDS switch using the `cisco.nxos` collection.
+
+
 
 ## Plan / Apply Workflow
 
