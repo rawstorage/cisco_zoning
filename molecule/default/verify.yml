@@ -1,0 +1,172 @@
+---
+# =============================================================================
+# Molecule default scenario - Verify
+# =============================================================================
+# Verifies that the converge step produced correct output files.
+# Checks the generated preview config file content.
+# =============================================================================
+
+- name: "Verify - Check generated config file content"
+  hosts: mds-test-01
+  gather_facts: false
+  vars:
+    preview_output_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') | default('/tmp') }}"
+
+  tasks:
+    # ------------------------------------------------------------------
+    # Read the generated config file
+    # ------------------------------------------------------------------
+    - name: "Read | Load preview config file"
+      ansible.builtin.slurp:
+        src: "{{ preview_output_dir }}/esx01_mds-test-01_zone_plan.cfg"
+      delegate_to: localhost
+      register: _config_raw
+
+    - name: "Parse | Decode config content"
+      ansible.builtin.set_fact:
+        config_content: "{{ _config_raw.content | b64decode }}"
+
+    # ------------------------------------------------------------------
+    # Verify config file header
+    # ------------------------------------------------------------------
+    - name: "Verify | Config contains server name in header"
+      ansible.builtin.assert:
+        that:
+          - "'SAN Provisioning & Zoning Configuration for esx01' in config_content"
+        fail_msg: "Config header missing server name"
+
+    - name: "Verify | Config contains switch name in header"
+      ansible.builtin.assert:
+        that:
+          - "'Switch: mds-test-01' in config_content"
+        fail_msg: "Config header missing switch name"
+
+    # ------------------------------------------------------------------
+    # Verify PowerMax host section
+    # ------------------------------------------------------------------
+    - name: "Verify | Config contains PowerMax serial"
+      ansible.builtin.assert:
+        that:
+          - "'000120200949' in config_content"
+        fail_msg: "Config missing PowerMax serial"
+
+    - name: "Verify | Config contains host name"
+      ansible.builtin.assert:
+        that:
+          - "'Host name:  esx01' in config_content"
+        fail_msg: "Config missing host name"
+
+    - name: "Verify | Config contains initiator WWNs (no-colon format)"
+      ansible.builtin.assert:
+        that:
+          - "'20000025b5aa0001' in config_content"
+          - "'20000025b5aa0002' in config_content"
+        fail_msg: "Config missing initiator WWNs"
+
+    # ------------------------------------------------------------------
+    # Verify device-alias section
+    # ------------------------------------------------------------------
+    - name: "Verify | Config contains HBA device-aliases"
+      ansible.builtin.assert:
+        that:
+          - "'device-alias name esx01_HBA0 pwwn 20:00:00:25:b5:aa:00:01' in config_content"
+          - "'device-alias name esx01_HBA1 pwwn 20:00:00:25:b5:aa:00:02' in config_content"
+        fail_msg: "Config missing HBA device-aliases"
+
+    - name: "Verify | Config contains storage port device-aliases"
+      ansible.builtin.assert:
+        that:
+          - "'device-alias name 0949_OR2C_4 pwwn 50:00:09:74:10:04:34:44' in config_content"
+          - "'device-alias name 0949_OR1C_0 pwwn 50:00:09:74:10:04:34:00' in config_content"
+        fail_msg: "Config missing storage port device-aliases"
+
+    - name: "Verify | Config contains device-alias commit"
+      ansible.builtin.assert:
+        that:
+          - "'device-alias commit' in config_content"
+        fail_msg: "Config missing device-alias commit"
+
+    # ------------------------------------------------------------------
+    # Verify zone definitions
+    # ------------------------------------------------------------------
+    - name: "Verify | Config contains all 4 zone definitions"
+      ansible.builtin.assert:
+        that:
+          - "'zone name esx01_HBA0_0949_OR2C_4 vsan 100' in config_content"
+          - "'zone name esx01_HBA0_0949_OR1C_0 vsan 100' in config_content"
+          - "'zone name esx01_HBA1_0949_OR2C_4 vsan 100' in config_content"
+          - "'zone name esx01_HBA1_0949_OR1C_0 vsan 100' in config_content"
+        fail_msg: "Config missing one or more zone definitions"
+
+    # ------------------------------------------------------------------
+    # Verify zoneset section
+    # ------------------------------------------------------------------
+    - name: "Verify | Config contains zoneset definition"
+      ansible.builtin.assert:
+        that:
+          - "'zoneset name prod_zoneset vsan 100' in config_content"
+        fail_msg: "Config missing zoneset definition"
+
+    - name: "Verify | Config contains zoneset members"
+      ansible.builtin.assert:
+        that:
+          - "'member esx01_HBA0_0949_OR2C_4' in config_content"
+          - "'member esx01_HBA0_0949_OR1C_0' in config_content"
+          - "'member esx01_HBA1_0949_OR2C_4' in config_content"
+          - "'member esx01_HBA1_0949_OR1C_0' in config_content"
+        fail_msg: "Config missing zoneset members"
+
+    - name: "Verify | Config contains zoneset activation"
+      ansible.builtin.assert:
+        that:
+          - "'zoneset activate name prod_zoneset vsan 100' in config_content"
+        fail_msg: "Config missing zoneset activation"
+
+    # ------------------------------------------------------------------
+    # Verify summary section
+    # ------------------------------------------------------------------
+    - name: "Verify | Config summary shows correct zone count"
+      ansible.builtin.assert:
+        that:
+          - "'Zones created:         4' in config_content"
+        fail_msg: "Config summary has incorrect zone count"
+
+    - name: "Verify | Config summary shows correct initiator count"
+      ansible.builtin.assert:
+        that:
+          - "'Host initiators:       2' in config_content"
+        fail_msg: "Config summary has incorrect initiator count"
+
+    # ------------------------------------------------------------------
+    # Verify zone_definitions JSON (saved by converge)
+    # ------------------------------------------------------------------
+    - name: "Read | Load zone_definitions JSON"
+      ansible.builtin.slurp:
+        src: "{{ preview_output_dir }}/zone_definitions.json"
+      delegate_to: localhost
+      register: _zones_raw
+
+    - name: "Parse | Decode zone definitions"
+      ansible.builtin.set_fact:
+        saved_zones: "{{ _zones_raw.content | b64decode | from_json }}"
+
+    - name: "Verify | JSON has 4 zone definitions"
+      ansible.builtin.assert:
+        that:
+          - saved_zones | length == 4
+        fail_msg: "Expected 4 zones in JSON, got {{ saved_zones | length }}"
+
+    - name: "Verify | Each zone has all required keys"
+      ansible.builtin.assert:
+        that:
+          - item.zone_name is defined
+          - item.hba_alias_name is defined
+          - item.hba_wwn is defined
+          - item.target_alias_name is defined
+          - item.target_wwn is defined
+          - item.director_id is defined
+          - item.port_number is defined
+        fail_msg: "Zone definition missing required keys: {{ item }}"
+      loop: "{{ saved_zones }}"
+      loop_control:
+        label: "{{ item.zone_name }}"

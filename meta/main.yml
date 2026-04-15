@@ -1,0 +1,35 @@
+---
+galaxy_info:
+  role_name: san_zoning
+  namespace: dell
+  author: paule.martin@dell.com
+  description: >-
+    Automated FC SAN provisioning and zoning workflow: gather online HBA
+    ports from Dell OpenManage (iDRAC), create the host on PowerMax with
+    discovered initiators, query PowerMax Unisphere for storage port WWNs
+    in a port group, then create device-aliases, 1:1 zones, and add them
+    to the active zoneset on a Cisco MDS switch.
+  license: Apache-2.0
+  min_ansible_version: "2.14"
+  platforms:
+    - name: GenericLinux
+      versions:
+        - all
+  galaxy_tags:
+    - san
+    - zoning
+    - fibre_channel
+    - powermax
+    - dell
+    - cisco
+    - mds
+    - openmanage
+    - storage
+
+collections:
+  - dellemc.openmanage
+  - dellemc.powermax
+  - cisco.nxos
+  - ansible.netcommon
+
+dependencies: []

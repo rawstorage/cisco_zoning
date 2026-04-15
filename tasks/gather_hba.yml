@@ -1,0 +1,97 @@
+---
+# =============================================================================
+# san_zoning role - Step 1: Gather HBA ports from Dell OpenManage
+# =============================================================================
+# Uses dellemc.openmanage.idrac_system_info to retrieve FC HBA port details.
+# Filters to only online (logged-in) FC ports and stores them as host_hba_list.
+# =============================================================================
+
+- name: Gather system info from iDRAC via Dell OpenManage
+  dellemc.openmanage.idrac_system_info:
+    idrac_ip: "{{ idrac_host }}"
+    idrac_user: "{{ idrac_user }}"
+    idrac_password: "{{ idrac_password }}"
+    validate_certs: false
+  register: idrac_info
+  delegate_to: localhost
+
+- name: Debug - Show raw FC port data from iDRAC
+  ansible.builtin.debug:
+    msg: "Raw FC port info keys: {{ idrac_info.system_info.keys() | list }}"
+    verbosity: 1
+
+# The idrac_system_info module returns FC port info under the key 'FcPort'
+# (firmware-dependent - may also appear as 'FCPort' or 'FC.Port').
+# Each entry contains: FQDD, WWPN, WWN, LinkStatus, PortSpeed, etc.
+- name: Identify the FC port data key from iDRAC response
+  ansible.builtin.set_fact:
+    _fc_port_key: >-
+      {{ 'FcPort' if 'FcPort' in idrac_info.system_info else
+         ('FCPort' if 'FCPort' in idrac_info.system_info else
+         ('FC.Port' if 'FC.Port' in idrac_info.system_info else 'FcPort')) }}
+
+- name: Extract all FC port entries from iDRAC response
+  ansible.builtin.set_fact:
+    _all_fc_ports: "{{ idrac_info.system_info[_fc_port_key] | default([]) }}"
+
+- name: Fail if no FC ports found in iDRAC response
+  ansible.builtin.fail:
+    msg: >-
+      No FC port data found in iDRAC response. Available keys:
+      {{ idrac_info.system_info.keys() | list }}.
+      Check iDRAC firmware version and ensure FC HBAs are installed.
+  when: _all_fc_ports | length == 0
+
+- name: Debug - Show all FC ports from iDRAC
+  ansible.builtin.debug:
+    var: _all_fc_ports
+    verbosity: 1
+
+# Filter to only ports with LinkStatus == "Up" (online/logged-in)
+- name: Filter to online FC HBA ports only
+  ansible.builtin.set_fact:
+    _online_fc_ports: >-
+      {{ _all_fc_ports
+         | selectattr('LinkStatus', 'defined')
+         | selectattr('LinkStatus', 'equalto', 'Up')
+         | list }}
+
+- name: Warn if no online FC ports found
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: No online FC ports found (LinkStatus == 'Up').
+      All FC ports: {{ _all_fc_ports | map(attribute='FQDD') | list }}.
+      Link statuses: {{ _all_fc_ports | map(attribute='LinkStatus') | list }}.
+  when: _online_fc_ports | length == 0
+
+- name: Fail if no online FC ports are available
+  ansible.builtin.fail:
+    msg: "No online FC HBA ports found on server {{ server_name }} ({{ idrac_host }})"
+  when: _online_fc_ports | length == 0
+
+# Build a clean list of HBA ports with sequential naming:
+#   [{name: "HBA0", wwn: "20:00:00:25:b5:aa:00:01", fqdd: "FC.Slot.3-1"}, ...]
+# The WWPN field contains the port World Wide Port Name.
+- name: Build host HBA port list with sequential names
+  ansible.builtin.set_fact:
+    host_hba_list: "{{ _hba_result }}"
+  vars:
+    _hba_result: >-
+      {% set result = [] %}
+      {% for port in _online_fc_ports %}
+      {%   set _ = result.append({
+             'name': 'HBA' ~ loop.index0,
+             'wwn': port.WWPN | default(''),
+             'fqdd': port.FQDD | default('unknown')
+           }) %}
+      {% endfor %}
+      {{ result }}
+
+- name: Display discovered online HBA ports
+  ansible.builtin.debug:
+    msg: >-
+      Discovered {{ host_hba_list | length }} online HBA port(s)
+      on {{ server_name }} ({{ idrac_host }}):
+      {% for hba in host_hba_list %}
+        {{ hba.name }}: WWN={{ hba.wwn }} ({{ hba.fqdd }})
+      {% endfor %}

@@ -1,0 +1,91 @@
+---
+# =============================================================================
+# Molecule dual_fabric scenario - Verify
+# =============================================================================
+# Validates that each switch produced the correct per-fabric zone definitions.
+# =============================================================================
+
+- name: "Verify - Check per-fabric zone definitions"
+  hosts: mds_switches
+  gather_facts: false
+  vars:
+    preview_output_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') | default('/tmp') }}"
+
+  tasks:
+    # ------------------------------------------------------------------
+    # Load saved zone definitions
+    # ------------------------------------------------------------------
+    - name: "Read | Load zone definitions for {{ inventory_hostname }}"
+      ansible.builtin.slurp:
+        src: "{{ preview_output_dir }}/zones_{{ inventory_hostname }}.json"
+      delegate_to: localhost
+      register: _zones_raw
+
+    - name: "Parse | Decode zone definitions"
+      ansible.builtin.set_fact:
+        saved_zones: "{{ _zones_raw.content | b64decode | from_json }}"
+
+    # ------------------------------------------------------------------
+    # SAN-A Verification
+    # ------------------------------------------------------------------
+    - name: "Verify | SAN-A has exactly 2 zones"
+      ansible.builtin.assert:
+        that:
+          - saved_zones | length == 2
+        fail_msg: "SAN-A expected 2 zones, got {{ saved_zones | length }}"
+      when: inventory_hostname == "SAN-A"
+
+    - name: "Verify | SAN-A zones reference only Fabric A directors (OR-2C, OR-1C)"
+      ansible.builtin.assert:
+        that:
+          - saved_zones | map(attribute='director_id') | list | sort == ["OR-1C", "OR-2C"]
+        fail_msg: "SAN-A directors: {{ saved_zones | map(attribute='director_id') | list }}"
+      when: inventory_hostname == "SAN-A"
+
+    - name: "Verify | SAN-A zones reference only HBA0"
+      ansible.builtin.assert:
+        that:
+          - saved_zones | map(attribute='hba_alias_name') | unique | list == ["esx01_HBA0"]
+        fail_msg: "SAN-A HBA aliases: {{ saved_zones | map(attribute='hba_alias_name') | list }}"
+      when: inventory_hostname == "SAN-A"
+
+    # ------------------------------------------------------------------
+    # SAN-B Verification
+    # ------------------------------------------------------------------
+    - name: "Verify | SAN-B has exactly 2 zones"
+      ansible.builtin.assert:
+        that:
+          - saved_zones | length == 2
+        fail_msg: "SAN-B expected 2 zones, got {{ saved_zones | length }}"
+      when: inventory_hostname == "SAN-B"
+
+    - name: "Verify | SAN-B zones reference only Fabric B directors (OR-2D, OR-1D)"
+      ansible.builtin.assert:
+        that:
+          - saved_zones | map(attribute='director_id') | list | sort == ["OR-1D", "OR-2D"]
+        fail_msg: "SAN-B directors: {{ saved_zones | map(attribute='director_id') | list }}"
+      when: inventory_hostname == "SAN-B"
+
+    - name: "Verify | SAN-B zones reference only HBA1"
+      ansible.builtin.assert:
+        that:
+          - saved_zones | map(attribute='hba_alias_name') | unique | list == ["esx01_HBA1"]
+        fail_msg: "SAN-B HBA aliases: {{ saved_zones | map(attribute='hba_alias_name') | list }}"
+      when: inventory_hostname == "SAN-B"
+
+    # ------------------------------------------------------------------
+    # Cross-fabric isolation check (both switches)
+    # ------------------------------------------------------------------
+    - name: "Verify | No cross-fabric HBA references on SAN-A"
+      ansible.builtin.assert:
+        that:
+          - "'esx01_HBA1' not in saved_zones | map(attribute='hba_alias_name') | list"
+        fail_msg: "SAN-A must not reference HBA1"
+      when: inventory_hostname == "SAN-A"
+
+    - name: "Verify | No cross-fabric HBA references on SAN-B"
+      ansible.builtin.assert:
+        that:
+          - "'esx01_HBA0' not in saved_zones | map(attribute='hba_alias_name') | list"
+        fail_msg: "SAN-B must not reference HBA0"
+      when: inventory_hostname == "SAN-B"

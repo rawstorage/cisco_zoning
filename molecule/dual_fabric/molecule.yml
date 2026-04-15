@@ -1,0 +1,33 @@
+---
+dependency:
+  name: galaxy
+driver:
+  name: delegated
+  options:
+    managed: false
+platforms:
+  - name: SAN-A
+    groups:
+      - mds_switches
+  - name: SAN-B
+    groups:
+      - mds_switches
+provisioner:
+  name: ansible
+  config_options:
+    defaults:
+      roles_path: "${MOLECULE_PROJECT_DIRECTORY}/.."
+  inventory:
+    host_vars:
+      SAN-A:
+        ansible_connection: local
+        ansible_host: "10.0.0.200"
+        zoneset_name: "fabric_a_zoneset"
+      SAN-B:
+        ansible_connection: local
+        ansible_host: "10.0.0.201"
+        zoneset_name: "fabric_b_zoneset"
+  env:
+    ANSIBLE_VERBOSITY: "0"
+verifier:
+  name: ansible

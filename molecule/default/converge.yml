@@ -1,0 +1,340 @@
+---
+# =============================================================================
+# Molecule default scenario - Core Logic Tests
+# =============================================================================
+# Tests the san_zoning role's computational logic by providing mock HBA and
+# storage port data and running build_zoning.yml + preview_changes.yml.
+#
+# What is tested:
+#   - WWN normalisation (upper-case colon → lowercase colon,
+#     raw hex → colon-delimited)
+#   - Zone definition building (N HBAs × M ports = N*M zones)
+#   - Alias naming convention (Host_HBA_Dir_Port)
+#   - PowerMax initiator list (colons stripped)
+#   - Host name resolution (defaults to server_name)
+#   - Preview config file generation
+#   - Zoneset activation flag
+# =============================================================================
+
+- name: "Converge - Test build_zoning and preview logic"
+  hosts: mds-test-01
+  gather_facts: false
+  vars:
+    server_name: "esx01"
+    powermax_serial: "000120200949"
+    powermax_port_group: "GKs_PG"
+    mds_vsan_id: 100
+    zoneset_name: "prod_zoneset"
+    zoneset_action: "activate"
+    auto_apply: true
+    filter_by_switch_logins: false
+    preview_output_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') | default('/tmp') }}"
+    powermax_host_name: ""
+
+  tasks:
+    # ------------------------------------------------------------------
+    # Mock Step 1 output: host_hba_list (raw iDRAC format, upper-case)
+    # ------------------------------------------------------------------
+    - name: "Mock | Set host HBA list (simulates gather_hba.yml)"
+      ansible.builtin.set_fact:
+        host_hba_list:
+          - name: "HBA0"
+            wwn: "20:00:00:25:B5:AA:00:01"
+            fqdd: "FC.Slot.3-1"
+          - name: "HBA1"
+            wwn: "20:00:00:25:B5:AA:00:02"
+            fqdd: "FC.Slot.3-2"
+
+    # ------------------------------------------------------------------
+    # Mock Step 2 output: storage_ports (raw hex from PowerMax API)
+    # ------------------------------------------------------------------
+    - name: "Mock | Set storage port list (simulates gather_powermax.yml)"
+      ansible.builtin.set_fact:
+        storage_ports:
+          - port_identifier: "5000097410043444"
+            director_id: "OR-2C"
+            port_number: "4"
+            port_id: "OR-2C:4"
+            protocol: "Host_SCSI_FC"
+            type: "FibreChannel"
+          - port_identifier: "5000097410043400"
+            director_id: "OR-1C"
+            port_number: "0"
+            port_id: "OR-1C:0"
+            protocol: "Host_SCSI_FC"
+            type: "FibreChannel"
+
+    # ------------------------------------------------------------------
+    # Run Step 3: build_zoning.yml via include_role
+    # ------------------------------------------------------------------
+    - name: "Run | build_zoning tasks"
+      ansible.builtin.include_role:
+        name: san_zoning
+        tasks_from: build_zoning.yml
+
+    # ------------------------------------------------------------------
+    # Assertions: WWN Normalisation
+    # ------------------------------------------------------------------
+    - name: "Assert | HBA0 WWN normalised to lowercase colon format"
+      ansible.builtin.assert:
+        that:
+          - host_hba_list[0].wwn == "20:00:00:25:b5:aa:00:01"
+        fail_msg: "HBA0 WWN not normalised: {{ host_hba_list[0].wwn }}"
+
+    - name: "Assert | HBA1 WWN normalised to lowercase colon format"
+      ansible.builtin.assert:
+        that:
+          - host_hba_list[1].wwn == "20:00:00:25:b5:aa:00:02"
+        fail_msg: "HBA1 WWN not normalised: {{ host_hba_list[1].wwn }}"
+
+    - name: "Assert | Storage port OR-2C:4 WWN normalised from raw hex to colon format"
+      ansible.builtin.assert:
+        that:
+          - storage_ports[0].port_identifier == "50:00:09:74:10:04:34:44"
+        fail_msg: "OR-2C:4 WWN not normalised: {{ storage_ports[0].port_identifier }}"
+
+    - name: "Assert | Storage port OR-1C:0 WWN normalised from raw hex to colon format"
+      ansible.builtin.assert:
+        that:
+          - storage_ports[1].port_identifier == "50:00:09:74:10:04:34:00"
+        fail_msg: "OR-1C:0 WWN not normalised: {{ storage_ports[1].port_identifier }}"
+
+    # ------------------------------------------------------------------
+    # Assertions: Zone Definitions (2 HBAs × 2 ports = 4 zones)
+    # ------------------------------------------------------------------
+    - name: "Assert | Correct number of zones generated (2×2=4)"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions | length == 4
+        fail_msg: "Expected 4 zones, got {{ zone_definitions | length }}"
+
+    - name: "Assert | Zone names follow Host_HBA_Dir_Port convention"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions[0].zone_name == "esx01_HBA0_0949_OR2C_4"
+          - zone_definitions[1].zone_name == "esx01_HBA0_0949_OR1C_0"
+          - zone_definitions[2].zone_name == "esx01_HBA1_0949_OR2C_4"
+          - zone_definitions[3].zone_name == "esx01_HBA1_0949_OR1C_0"
+        fail_msg: >-
+          Zone names do not match expected convention:
+          {{ zone_definitions | map(attribute='zone_name') | list }}
+
+    - name: "Assert | HBA alias names use server_name prefix"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions[0].hba_alias_name == "esx01_HBA0"
+          - zone_definitions[2].hba_alias_name == "esx01_HBA1"
+        fail_msg: >-
+          HBA alias names incorrect:
+          {{ zone_definitions | map(attribute='hba_alias_name') | list }}
+
+    - name: "Assert | Target alias names use last-4 serial digits + director + port"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions[0].target_alias_name == "0949_OR2C_4"
+          - zone_definitions[1].target_alias_name == "0949_OR1C_0"
+        fail_msg: >-
+          Target alias names incorrect:
+          {{ zone_definitions | map(attribute='target_alias_name') | list }}
+
+    - name: "Assert | Zone definitions contain correct WWNs"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions[0].hba_wwn == "20:00:00:25:b5:aa:00:01"
+          - zone_definitions[0].target_wwn == "50:00:09:74:10:04:34:44"
+          - zone_definitions[2].hba_wwn == "20:00:00:25:b5:aa:00:02"
+          - zone_definitions[3].target_wwn == "50:00:09:74:10:04:34:00"
+        fail_msg: "Zone definition WWNs do not match expected values"
+
+    # ------------------------------------------------------------------
+    # Assertions: Unique Alias Lists
+    # ------------------------------------------------------------------
+    - name: "Assert | Correct number of unique HBA aliases"
+      ansible.builtin.assert:
+        that:
+          - _unique_hba_aliases | length == 2
+        fail_msg: "Expected 2 unique HBA aliases, got {{ _unique_hba_aliases | length }}"
+
+    - name: "Assert | Correct number of unique target aliases"
+      ansible.builtin.assert:
+        that:
+          - _unique_target_aliases | length == 2
+        fail_msg: "Expected 2 unique target aliases, got {{ _unique_target_aliases | length }}"
+
+    # ------------------------------------------------------------------
+    # Assertions: PowerMax Host Preparation
+    # ------------------------------------------------------------------
+    - name: "Assert | Host name resolves to server_name when powermax_host_name is empty"
+      ansible.builtin.assert:
+        that:
+          - _resolved_host_name == "esx01"
+        fail_msg: "Host name should default to server_name: {{ _resolved_host_name }}"
+
+    - name: "Assert | PowerMax initiator list has colons stripped"
+      ansible.builtin.assert:
+        that:
+          - _powermax_initiator_list | length == 2
+          - "'20000025b5aa0001' in _powermax_initiator_list"
+          - "'20000025b5aa0002' in _powermax_initiator_list"
+        fail_msg: "Initiator list incorrect: {{ _powermax_initiator_list }}"
+
+    - name: "Assert | PowerMax initiator list contains no colons"
+      ansible.builtin.assert:
+        that:
+          - "':' not in _powermax_initiator_list | join('')"
+        fail_msg: "Initiator list should not contain colons: {{ _powermax_initiator_list }}"
+
+    # ------------------------------------------------------------------
+    # Run Step 3b: preview_changes.yml via include_role
+    # ------------------------------------------------------------------
+    - name: "Run | preview_changes tasks"
+      ansible.builtin.include_role:
+        name: san_zoning
+        tasks_from: preview_changes.yml
+
+    # ------------------------------------------------------------------
+    # Assertions: Preview Config File
+    # ------------------------------------------------------------------
+    - name: "Assert | Preview config file was generated"
+      ansible.builtin.stat:
+        path: "{{ preview_output_dir }}/esx01_mds-test-01_zone_plan.cfg"
+      delegate_to: localhost
+      register: _cfg_stat
+
+    - name: "Assert | Preview config file exists"
+      ansible.builtin.assert:
+        that:
+          - _cfg_stat.stat.exists
+        fail_msg: "Preview config file not found at expected path"
+
+    # Save zone_definitions to a JSON file for the verify playbook
+    - name: "Save | Write zone_definitions to JSON for verify step"
+      ansible.builtin.copy:
+        content: "{{ zone_definitions | to_nice_json }}"
+        dest: "{{ preview_output_dir }}/zone_definitions.json"
+        mode: "0644"
+      delegate_to: localhost
+
+    - name: "Save | Write test metadata for verify step"
+      ansible.builtin.copy:
+        content: |
+          resolved_host_name: {{ _resolved_host_name }}
+          initiator_count: {{ _powermax_initiator_list | length }}
+          zone_count: {{ zone_definitions | length }}
+          hba_alias_count: {{ _unique_hba_aliases | length }}
+          target_alias_count: {{ _unique_target_aliases | length }}
+          preview_file: {{ preview_output_dir }}/esx01_mds-test-01_zone_plan.cfg
+        dest: "{{ preview_output_dir }}/test_metadata.yml"
+        mode: "0644"
+      delegate_to: localhost
+
+# =============================================================================
+# Test custom powermax_host_name override
+# =============================================================================
+- name: "Converge - Test powermax_host_name override"
+  hosts: mds-test-01
+  gather_facts: false
+  vars:
+    server_name: "esx01"
+    powermax_serial: "000120200949"
+    powermax_port_group: "GKs_PG"
+    mds_vsan_id: 100
+    zoneset_name: "prod_zoneset"
+    zoneset_action: "activate"
+    auto_apply: true
+    filter_by_switch_logins: false
+    powermax_host_name: "custom_host_01"
+
+  tasks:
+    - name: "Mock | Set minimal HBA list"
+      ansible.builtin.set_fact:
+        host_hba_list:
+          - name: "HBA0"
+            wwn: "10:00:00:00:c9:12:34:56"
+            fqdd: "FC.Slot.1-1"
+
+    - name: "Mock | Set minimal storage port list"
+      ansible.builtin.set_fact:
+        storage_ports:
+          - port_identifier: "50000972100ed401"
+            director_id: "OR-1A"
+            port_number: "1"
+
+    - name: "Run | build_zoning tasks"
+      ansible.builtin.include_role:
+        name: san_zoning
+        tasks_from: build_zoning.yml
+
+    - name: "Assert | Custom host name is used instead of server_name"
+      ansible.builtin.assert:
+        that:
+          - _resolved_host_name == "custom_host_01"
+        fail_msg: "Expected custom_host_01, got {{ _resolved_host_name }}"
+
+    - name: "Assert | Single HBA × Single port = 1 zone"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions | length == 1
+        fail_msg: "Expected 1 zone, got {{ zone_definitions | length }}"
+
+    - name: "Assert | Zone name with 1A director format"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions[0].zone_name == "esx01_HBA0_0949_OR1A_1"
+          - zone_definitions[0].target_alias_name == "0949_OR1A_1"
+        fail_msg: "Zone name mismatch: {{ zone_definitions[0].zone_name }}"
+
+# =============================================================================
+# Test WWN normalisation edge cases
+# =============================================================================
+- name: "Converge - Test already-normalised WWNs (idempotency)"
+  hosts: mds-test-01
+  gather_facts: false
+  vars:
+    server_name: "testhost"
+    powermax_serial: "000297600123"
+    mds_vsan_id: 200
+    zoneset_name: "test_zoneset"
+    zoneset_action: "no_activate"
+    auto_apply: true
+    filter_by_switch_logins: false
+    powermax_host_name: ""
+
+  tasks:
+    - name: "Mock | HBAs already in normalised format"
+      ansible.builtin.set_fact:
+        host_hba_list:
+          - name: "HBA0"
+            wwn: "21:00:00:24:ff:57:a0:01"
+            fqdd: "FC.Slot.5-1"
+
+    - name: "Mock | Storage ports already in normalised format"
+      ansible.builtin.set_fact:
+        storage_ports:
+          - port_identifier: "50:00:09:76:00:01:23:44"
+            director_id: "OR-2D"
+            port_number: "8"
+
+    - name: "Run | build_zoning tasks"
+      ansible.builtin.include_role:
+        name: san_zoning
+        tasks_from: build_zoning.yml
+
+    - name: "Assert | Already-normalised WWNs pass through unchanged"
+      ansible.builtin.assert:
+        that:
+          - host_hba_list[0].wwn == "21:00:00:24:ff:57:a0:01"
+          - storage_ports[0].port_identifier == "50:00:09:76:00:01:23:44"
+        fail_msg: "Normalisation changed already-normalised WWNs"
+
+    - name: "Assert | Serial suffix uses last 4 digits"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions[0].target_alias_name == "0123_OR2D_8"
+        fail_msg: "Serial suffix incorrect: {{ zone_definitions[0].target_alias_name }}"
+
+    - name: "Assert | Host name defaults to server_name"
+      ansible.builtin.assert:
+        that:
+          - _resolved_host_name == "testhost"
+        fail_msg: "Host name should be testhost: {{ _resolved_host_name }}"

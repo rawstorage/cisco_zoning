@@ -1,0 +1,92 @@
+---
+# =============================================================================
+# san_zoning role - Step 4: Configure Cisco MDS Zoning
+# =============================================================================
+# Pushes the computed zone definitions to a Cisco MDS switch using the
+# cisco.nxos collection. This creates:
+#   1. Device-aliases for host HBA ports
+#   2. Device-aliases for PowerMax storage ports
+#   3. Commits the device-alias database
+#   4. Creates 1:1 zones (one host HBA <-> one storage port per zone)
+#   5. Adds all new zones to the existing active zoneset
+#   6. Activates the zoneset (optional, controlled by zoneset_action)
+#
+# All tasks are idempotent - re-running will not duplicate existing entries.
+# =============================================================================
+
+# ---- Device-Alias Configuration ----
+
+- name: Create device-aliases for host HBA ports
+  cisco.nxos.nxos_config:
+    lines:
+      - "device-alias name {{ item.hba_alias_name }} pwwn {{ item.hba_wwn }}"
+    parents:
+      - "device-alias database"
+  loop: "{{ zone_definitions | unique(attribute='hba_alias_name') | list }}"
+  loop_control:
+    label: "{{ item.hba_alias_name }} -> {{ item.hba_wwn }}"
+
+- name: Create device-aliases for PowerMax storage ports
+  cisco.nxos.nxos_config:
+    lines:
+      - "device-alias name {{ item.target_alias_name }} pwwn {{ item.target_wwn }}"
+    parents:
+      - "device-alias database"
+  loop: "{{ zone_definitions | unique(attribute='target_alias_name') | list }}"
+  loop_control:
+    label: "{{ item.target_alias_name }} -> {{ item.target_wwn }}"
+
+- name: Commit device-alias database
+  cisco.nxos.nxos_config:
+    lines:
+      - "device-alias commit"
+
+# ---- Zone Configuration ----
+
+- name: Create 1:1 zones (host HBA to storage port)
+  cisco.nxos.nxos_config:
+    lines:
+      - "member device-alias {{ item.hba_alias_name }}"
+      - "member device-alias {{ item.target_alias_name }}"
+    parents:
+      - "zone name {{ item.zone_name }} vsan {{ mds_vsan_id }}"
+  loop: "{{ zone_definitions }}"
+  loop_control:
+    label: "{{ item.zone_name }}"
+
+# ---- Zoneset Configuration ----
+
+- name: Build zoneset member lines
+  ansible.builtin.set_fact:
+    _zoneset_member_lines: >-
+      {{ zone_definitions
+         | map(attribute='zone_name')
+         | map('regex_replace', '^(.*)$', 'member \1')
+         | list }}
+
+- name: Add new zones to existing zoneset
+  cisco.nxos.nxos_config:
+    lines: "{{ _zoneset_member_lines }}"
+    parents:
+      - "zoneset name {{ zoneset_name }} vsan {{ mds_vsan_id }}"
+
+- name: Activate zoneset
+  cisco.nxos.nxos_config:
+    lines:
+      - "zoneset activate name {{ zoneset_name }} vsan {{ mds_vsan_id }}"
+  when: zoneset_action == "activate"
+
+- name: Display completion summary
+  ansible.builtin.debug:
+    msg: |
+      ====================================================================
+      SAN Zoning Complete for {{ server_name }} on {{ inventory_hostname }}
+      ====================================================================
+      Switch:              {{ inventory_hostname }}
+      Device-aliases created: {{ (zone_definitions | unique(attribute='hba_alias_name') | list | length) + (zone_definitions | unique(attribute='target_alias_name') | list | length) }}
+        Host HBAs:      {{ zone_definitions | unique(attribute='hba_alias_name') | list | length }}
+        Storage Ports:   {{ zone_definitions | unique(attribute='target_alias_name') | list | length }}
+      Zones created:       {{ zone_definitions | length }}
+      Zoneset updated:     {{ zoneset_name }} (vsan {{ mds_vsan_id }})
+      Zoneset activated:   {{ 'Yes' if zoneset_action == 'activate' else 'No' }}
+      ====================================================================

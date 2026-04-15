@@ -1,0 +1,25 @@
+---
+dependency:
+  name: galaxy
+driver:
+  name: delegated
+  options:
+    managed: false
+platforms:
+  - name: mds-test-01
+    groups:
+      - mds_switches
+provisioner:
+  name: ansible
+  config_options:
+    defaults:
+      roles_path: "${MOLECULE_PROJECT_DIRECTORY}/.."
+  inventory:
+    host_vars:
+      mds-test-01:
+        ansible_connection: local
+        ansible_host: "127.0.0.1"
+  env:
+    ANSIBLE_VERBOSITY: "0"
+verifier:
+  name: ansible

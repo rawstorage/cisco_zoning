@@ -1,0 +1,190 @@
+---
+# =============================================================================
+# san_zoning role - Step 3: Build Zone Definitions
+# =============================================================================
+# Computes 1:1 zone mappings from each host HBA port to each storage port.
+# Uses the naming convention: Host_HBA_Dir_Port
+#
+# Aliases:
+#   Host HBA:    {server_name}_{HBA#}            e.g. esx01_HBA0
+#   Storage:     {serial_last4}_{Dir}_{Port}      e.g. 0949_OR2C_4
+#
+# Zone name:     {hba_alias}_{target_alias}       e.g. esx01_HBA0_0949_OR2C_4
+#
+# With N host HBAs and M storage ports, this produces N * M zones.
+#
+# WWN Normalisation:
+#   Cisco MDS expects pwwn in colon-delimited lowercase format:
+#     xx:xx:xx:xx:xx:xx:xx:xx  (e.g. 50:00:09:72:10:0e:d4:01)
+#   PowerMax API returns raw hex:      50000972100ed401
+#   iDRAC/OpenManage may return:       20:00:00:25:B5:AA:00:01
+#   Both are normalised to MDS format before building zone definitions.
+# =============================================================================
+
+# ---- WWN Normalisation ----
+# Converts any WWN format to Cisco MDS colon-delimited lowercase:
+#   "50000972100ed401"         -> "50:00:09:72:10:0e:d4:01"
+#   "20:00:00:25:B5:AA:00:01" -> "20:00:00:25:b5:aa:00:01"
+#   "50:00:09:72:10:0e:d4:01" -> "50:00:09:72:10:0e:d4:01" (no-op)
+
+- name: Normalise host HBA WWNs to Cisco MDS format (xx:xx:xx:xx:xx:xx:xx:xx)
+  ansible.builtin.set_fact:
+    host_hba_list: "{{ _normalised_hbas }}"
+  vars:
+    _normalised_hbas: >-
+      {% set result = [] %}
+      {% for hba in host_hba_list %}
+      {%   set raw = hba.wwn | lower | replace(':', '') %}
+      {%   set formatted = [] %}
+      {%   for i in range(0, raw | length, 2) %}
+      {%     set _ = formatted.append(raw[i:i+2]) %}
+      {%   endfor %}
+      {%   set _ = result.append({
+             'name': hba.name,
+             'wwn': formatted | join(':'),
+             'fqdd': hba.fqdd
+           }) %}
+      {% endfor %}
+      {{ result }}
+
+- name: Normalise PowerMax storage port WWNs to Cisco MDS format
+  ansible.builtin.set_fact:
+    storage_ports: "{{ _normalised_ports }}"
+  vars:
+    _normalised_ports: >-
+      {% set result = [] %}
+      {% for port in storage_ports %}
+      {%   set raw = port.port_identifier | lower | replace(':', '') %}
+      {%   set formatted = [] %}
+      {%   for i in range(0, raw | length, 2) %}
+      {%     set _ = formatted.append(raw[i:i+2]) %}
+      {%   endfor %}
+      {%   set _ = result.append({
+             'port_identifier': formatted | join(':'),
+             'director_id': port.director_id,
+             'port_number': port.port_number,
+             'port_id': port.port_id | default(''),
+             'protocol': port.protocol | default(''),
+             'type': port.type | default('')
+           }) %}
+      {% endfor %}
+      {{ result }}
+
+- name: Debug - Show normalised WWNs
+  ansible.builtin.debug:
+    msg: |
+      Normalised HBA WWNs:
+      {% for hba in host_hba_list %}
+        {{ hba.name }}: {{ hba.wwn }}
+      {% endfor %}
+      Normalised storage port WWNs:
+      {% for sp in storage_ports %}
+        {{ sp.director_id }}:{{ sp.port_number }}: {{ sp.port_identifier }}
+      {% endfor %}
+    verbosity: 1
+
+# ---- Build Zone Definitions ----
+
+- name: Build 1:1 zone definitions from HBA and storage port combinations
+  ansible.builtin.set_fact:
+    zone_definitions: "{{ _zone_result }}"
+  vars:
+    _serial_suffix: "{{ powermax_serial[-4:] }}"
+    _zone_result: >-
+      {% set zones = [] %}
+      {% for hba in host_hba_list %}
+      {%   set hba_alias = server_name ~ '_' ~ hba.name %}
+      {%   for sport in storage_ports %}
+      {%     set dir_clean = sport.director_id | replace('-', '') %}
+      {%     set target_alias = _serial_suffix ~ '_' ~ dir_clean ~ '_' ~ sport.port_number %}
+      {%     set zone_name = hba_alias ~ '_' ~ target_alias %}
+      {%     set _ = zones.append({
+               'zone_name': zone_name,
+               'hba_alias_name': hba_alias,
+               'hba_wwn': hba.wwn,
+               'target_alias_name': target_alias,
+               'target_wwn': sport.port_identifier,
+               'director_id': sport.director_id,
+               'port_number': sport.port_number
+             }) %}
+      {%   endfor %}
+      {% endfor %}
+      {{ zones }}
+
+- name: Fail if no zone definitions were generated
+  ansible.builtin.fail:
+    msg: >-
+      No zone definitions generated. This can happen if host_hba_list
+      or storage_ports is empty. HBA count: {{ host_hba_list | length }},
+      Storage port count: {{ storage_ports | length }}.
+  when: zone_definitions | length == 0
+
+# Build deduplicated alias lists for display and later use
+- name: Build unique host HBA alias list
+  ansible.builtin.set_fact:
+    _unique_hba_aliases: >-
+      {{ zone_definitions
+         | map(attribute='hba_alias_name')
+         | unique
+         | list }}
+    _unique_target_aliases: >-
+      {{ zone_definitions
+         | map(attribute='target_alias_name')
+         | unique
+         | list }}
+
+- name: Display zone plan summary
+  ansible.builtin.debug:
+    msg: |
+      ====================================================================
+      SAN Zoning Plan for {{ server_name }}
+      ====================================================================
+      Host HBA Aliases ({{ _unique_hba_aliases | length }}):
+      {% for alias in zone_definitions | unique(attribute='hba_alias_name') %}
+        device-alias {{ alias.hba_alias_name }} pwwn {{ alias.hba_wwn }}
+      {% endfor %}
+
+      Storage Port Aliases ({{ _unique_target_aliases | length }}):
+      {% for alias in zone_definitions | unique(attribute='target_alias_name') %}
+        device-alias {{ alias.target_alias_name }} pwwn {{ alias.target_wwn }}
+      {% endfor %}
+
+      Zones ({{ zone_definitions | length }} x 1:1):
+      {% for z in zone_definitions %}
+        zone {{ z.zone_name }} vsan {{ mds_vsan_id }}
+          member device-alias {{ z.hba_alias_name }}
+          member device-alias {{ z.target_alias_name }}
+      {% endfor %}
+
+      Zoneset: {{ zoneset_name }} (vsan {{ mds_vsan_id }})
+        {% for z in zone_definitions %}
+        member {{ z.zone_name }}
+        {% endfor %}
+      ====================================================================
+
+# ---- PowerMax Host Preparation ----
+# The dellemc.powermax.host module expects initiator WWNs WITHOUT colons,
+# e.g. "10000000c9123456" not "10:00:00:00:c9:12:34:56".
+# Build a clean list by stripping colons from the normalised HBA WWNs.
+
+- name: Resolve PowerMax host name (defaults to server_name)
+  ansible.builtin.set_fact:
+    _resolved_host_name: "{{ powermax_host_name if (powermax_host_name | length > 0) else server_name }}"
+
+- name: Build initiator WWN list for PowerMax host (no colons)
+  ansible.builtin.set_fact:
+    _powermax_initiator_list: >-
+      {{ host_hba_list
+         | map(attribute='wwn')
+         | map('replace', ':', '')
+         | list }}
+
+- name: Display PowerMax host plan
+  ansible.builtin.debug:
+    msg: |
+      PowerMax Host: {{ _resolved_host_name }}
+      Array:         {{ powermax_serial }}
+      Initiators ({{ _powermax_initiator_list | length }}):
+      {% for wwn in _powermax_initiator_list %}
+        {{ wwn }}
+      {% endfor %}

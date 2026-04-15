@@ -1,0 +1,27 @@
+---
+# =============================================================================
+# san_zoning role - Internal/Computed Variables
+# =============================================================================
+# These are populated at runtime by tasks. Do not set manually.
+
+# List of online host HBA ports gathered from Dell OpenManage
+# Format: [{name: "HBA0", wwn: "20:00:00:25:b5:aa:00:01", fqdd: "FC.Slot.3-1"}, ...]
+# host_hba_list: []
+
+# List of storage ports from the PowerMax port group
+# Format: [{port_identifier: "5000097410043444", director_id: "OR-2C", port_number: "4"}, ...]
+# storage_ports: []
+
+# List of zone definitions computed from HBA + storage port combinations
+# Format: [{zone_name: "...", hba_alias_name: "...", hba_wwn: "...",
+#           target_alias_name: "...", target_wwn: "..."}, ...]
+# zone_definitions: []
+
+# List of logged-in PWWNs from the MDS switch FLOGI database (step 2b)
+# Only populated when filter_by_switch_logins=true
+# Format: ["20:00:00:25:b5:aa:00:01", "50:00:09:74:10:04:34:44", ...]
+# _flogi_wwns: []
+
+# Flag set by check_switch_logins.yml when no HBAs or storage ports
+# are logged into the current switch. Steps 3-5 check this and skip.
+# _skip_switch_zoning: false

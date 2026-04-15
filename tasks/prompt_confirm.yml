@@ -1,0 +1,57 @@
+---
+# =============================================================================
+# san_zoning role - Step 3c: Prompt for User Confirmation
+# =============================================================================
+# Pauses execution and asks the operator to confirm before applying changes
+# to both PowerMax and the Cisco MDS switch. Only runs when auto_apply=false.
+#
+# The operator can:
+#   - Press Enter (or type 'yes') to proceed with the apply
+#   - Type anything else or Ctrl+C -> A to abort the playbook
+#
+# The config file has already been saved to disk so the operator can review
+# it in another terminal before confirming here.
+# =============================================================================
+
+- name: Prompt for confirmation before applying changes
+  ansible.builtin.pause:
+    prompt: |
+
+      ======================================================================
+       CONFIRMATION REQUIRED
+      ======================================================================
+
+       The proposed changes are shown above and saved to:
+         {{ preview_output_dir }}/{{ server_name }}_{{ inventory_hostname }}_zone_plan.cfg
+
+       The following will be applied on {{ inventory_hostname }}:
+
+         1. PowerMax host '{{ _resolved_host_name }}' will be created/updated
+            on array {{ powermax_serial }} with {{ _powermax_initiator_list | length }} initiator(s).
+
+         2. {{ zone_definitions | length }} zone(s) with
+            {{ (zone_definitions | unique(attribute='hba_alias_name') | list | length) + (zone_definitions | unique(attribute='target_alias_name') | list | length) }} device-alias(es) will be configured on VSAN {{ mds_vsan_id }}.
+
+         3. Zoneset '{{ zoneset_name }}' will be {{ 'ACTIVATED' if zoneset_action == 'activate' else 'updated (NOT activated)' }}.
+
+       To proceed, press Enter or type 'yes'.
+       To abort, press Ctrl+C then 'A'.
+
+       TIP: Set auto_apply=true to skip this prompt in future runs.
+
+      ======================================================================
+       Apply these changes? [yes]
+  register: _user_confirm
+  when: not (auto_apply | bool)
+
+- name: Abort if user declined
+  ansible.builtin.fail:
+    msg: >-
+      Aborted by operator. No changes were applied to PowerMax or MDS.
+      The proposed config remains at:
+      {{ preview_output_dir }}/{{ server_name }}_{{ inventory_hostname }}_zone_plan.cfg
+  when:
+    - not (auto_apply | bool)
+    - _user_confirm.user_input is defined
+    - _user_confirm.user_input | length > 0
+    - _user_confirm.user_input | lower not in ['yes', 'y', '']

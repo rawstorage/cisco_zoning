@@ -1,0 +1,99 @@
+---
+# =============================================================================
+# san_zoning role - Step 2: Query PowerMax port group for target WWNs
+# =============================================================================
+# Uses ansible.builtin.uri to call the Unisphere Enhanced REST API and
+# retrieve the ports (with WWNs) belonging to the specified port group.
+#
+# API endpoint:
+#   GET /univmax/rest/v1/systems/{serial}/port-groups
+#       ?select=ports,ports.id,ports.port_number,ports.port_identifier,
+#               ports.type,ports.protocol,ports.director,ports.director.id,
+#               ports.director.resource_type
+#       &filter=id eq {port_group_name}
+#
+# The port_identifier field contains the FC WWN for each storage port.
+# =============================================================================
+
+- name: Build PowerMax port group API URL
+  ansible.builtin.set_fact:
+    _pg_api_url: >-
+      https://{{ unisphere_host }}:{{ unisphere_port }}/univmax/rest/v1/systems/{{ powermax_serial }}/port-groups?select=ports,ports.id,ports.port_number,ports.port_identifier,ports.type,ports.protocol,ports.director,ports.director.id,ports.director.resource_type&filter=id%20eq%20{{ powermax_port_group }}
+
+- name: Debug - Show PowerMax API URL
+  ansible.builtin.debug:
+    var: _pg_api_url
+    verbosity: 1
+
+- name: Query PowerMax Unisphere for port group details
+  ansible.builtin.uri:
+    url: "{{ _pg_api_url }}"
+    method: GET
+    user: "{{ unisphere_user }}"
+    password: "{{ unisphere_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ unisphere_verifycert | bool }}"
+    return_content: true
+    headers:
+      Content-Type: "application/json"
+      Accept: "application/json"
+    status_code: 200
+    timeout: 30
+  register: pg_response
+  delegate_to: localhost
+
+- name: Debug - Show raw port group response
+  ansible.builtin.debug:
+    var: pg_response.json
+    verbosity: 1
+
+- name: Validate port group was found in response
+  ansible.builtin.fail:
+    msg: >-
+      Port group '{{ powermax_port_group }}' not found on PowerMax
+      {{ powermax_serial }}. API returned:
+      {{ pg_response.json | default({}) }}
+  when: >-
+    pg_response.json.results is not defined or
+    pg_response.json.results | length == 0
+
+- name: Extract the port group result
+  ansible.builtin.set_fact:
+    _port_group_data: "{{ pg_response.json.results[0] }}"
+
+- name: Validate port group contains ports
+  ansible.builtin.fail:
+    msg: >-
+      Port group '{{ powermax_port_group }}' on PowerMax {{ powermax_serial }}
+      has no ports. Ensure ports are assigned to this port group.
+  when: >-
+    _port_group_data.ports is not defined or
+    _port_group_data.ports | length == 0
+
+# Build a clean list of storage ports:
+#   [{port_identifier: "5000097410043444", director_id: "OR-2C", port_number: "4"}, ...]
+- name: Extract storage port details from port group
+  ansible.builtin.set_fact:
+    storage_ports: >-
+      {% set result = [] %}
+      {% for port in _port_group_data.ports %}
+      {%   set _ = result.append({
+             'port_identifier': port.port_identifier,
+             'director_id': port.director.id,
+             'port_number': port.port_number,
+             'port_id': port.id | default(''),
+             'protocol': port.protocol | default(''),
+             'type': port.type | default('')
+           }) %}
+      {% endfor %}
+      {{ result }}
+
+- name: Display discovered PowerMax storage ports
+  ansible.builtin.debug:
+    msg: >-
+      Port group '{{ powermax_port_group }}' on PowerMax {{ powermax_serial }}
+      contains {{ storage_ports | length }} port(s):
+      {% for sp in storage_ports %}
+        {{ sp.director_id }}:{{ sp.port_number }} - WWN={{ sp.port_identifier }}
+        ({{ sp.protocol }})
+      {% endfor %}

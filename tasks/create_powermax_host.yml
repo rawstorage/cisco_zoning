@@ -1,0 +1,43 @@
+---
+# =============================================================================
+# san_zoning role - Step 4: Create Host on PowerMax Array
+# =============================================================================
+# Uses dellemc.powermax.host to create or update the host object on the
+# PowerMax array with the discovered HBA initiator WWNs.
+#
+# The module expects WWNs in raw hex format WITHOUT colons:
+#   e.g. "10000000c9123456" not "10:00:00:00:c9:12:34:56"
+#
+# The _powermax_initiator_list (built in build_zoning.yml) already has
+# colons stripped.
+#
+# If the host already exists, the module will add any new initiators
+# (initiator_state: present-in-host).
+# =============================================================================
+
+- name: Create or update host on PowerMax {{ powermax_serial }}
+  dellemc.powermax.host:
+    unispherehost: "{{ unisphere_host }}"
+    universion: "100"
+    verifycert: "{{ unisphere_verifycert | bool }}"
+    user: "{{ unisphere_user }}"
+    password: "{{ unisphere_password }}"
+    serial_no: "{{ powermax_serial }}"
+    host_name: "{{ _resolved_host_name }}"
+    initiators: "{{ _powermax_initiator_list }}"
+    initiator_state: "present-in-host"
+    state: "present"
+  register: _powermax_host_result
+  delegate_to: localhost
+
+- name: Display PowerMax host result
+  ansible.builtin.debug:
+    msg: |
+      ====================================================================
+      PowerMax Host Created/Updated
+      ====================================================================
+      Host name:    {{ _resolved_host_name }}
+      Array:        {{ powermax_serial }}
+      Initiators:   {{ _powermax_initiator_list | join(', ') }}
+      Changed:      {{ _powermax_host_result.changed | default(false) }}
+      ====================================================================

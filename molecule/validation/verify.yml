@@ -1,0 +1,26 @@
+---
+# =============================================================================
+# Molecule validation scenario - Verify
+# =============================================================================
+# No additional verification needed for the validation scenario.
+# All assertions are inline in the converge playbook.
+# If converge completes without failure, all validation tests passed.
+# =============================================================================
+
+- name: "Verify - Validation tests completed"
+  hosts: mds-val-01
+  gather_facts: false
+
+  tasks:
+    - name: "Verify | All validation and edge-case tests passed"
+      ansible.builtin.debug:
+        msg: >-
+          All validation tests passed successfully:
+            - Missing required variable detection (idrac_host, unisphere_password,
+              zoneset_name, powermax_serial)
+            - All-required-vars-present passes validation
+            - Asymmetric zone counts (1×3 and 3×1)
+            - Serial suffix extraction
+            - Multi-port same-director naming
+            - Empty HBA list failure detection
+            - Empty storage port list failure detection

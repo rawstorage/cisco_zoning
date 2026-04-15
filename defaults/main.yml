@@ -1,0 +1,93 @@
+---
+# =============================================================================
+# san_zoning role - Default Variables
+# =============================================================================
+# Override these in your playbook vars, group_vars, or host_vars as needed.
+
+# ---------------------------------------------------------------------------
+# Execution Mode
+# ---------------------------------------------------------------------------
+# When false (default), the role will:
+#   1. Gather data and build the zone plan
+#   2. Display the full proposed NX-OS configuration
+#   3. Save the config to a local file for review
+#   4. Pause and prompt for confirmation before applying
+#
+# When true, the role skips the pause and applies changes immediately.
+# Use this once you trust the output and want unattended/CI runs.
+auto_apply: false
+
+# Directory where the proposed config file is saved for review.
+# The file will be named: {server_name}_zone_plan.cfg
+preview_output_dir: "/tmp"
+
+# ---------------------------------------------------------------------------
+# Dell OpenManage / iDRAC
+# ---------------------------------------------------------------------------
+# iDRAC IP or hostname for the target server
+idrac_host: ""
+idrac_user: "root"
+idrac_password: ""
+
+# Custom server name used as the prefix in alias/zone names
+# e.g. server_name: "esx01" produces aliases like esx01_HBA0
+server_name: "myhost"
+
+# ---------------------------------------------------------------------------
+# Dell PowerMax / Unisphere
+# ---------------------------------------------------------------------------
+# Unisphere for PowerMax IP or hostname
+unisphere_host: ""
+unisphere_port: 8443
+unisphere_user: "smc"
+unisphere_password: ""
+unisphere_verifycert: false
+
+# PowerMax system serial number (12 digits)
+powermax_serial: ""
+
+# Port group name to query for target storage port WWNs
+powermax_port_group: ""
+
+# Host name to create on the PowerMax array via dellemc.powermax.host.
+# The discovered HBA initiator WWNs are registered to this host object.
+# Defaults to the server_name value if left empty.
+powermax_host_name: ""
+
+# ---------------------------------------------------------------------------
+# Switch Fabric Login Filtering
+# ---------------------------------------------------------------------------
+# When true (default), the role queries the MDS switch's FLOGI (Fabric Login)
+# database to discover which host HBAs and storage ports are logged into THIS
+# specific switch. Zones are only created between ports on the same fabric.
+#
+# This is essential for dual-fabric SAN setups (SAN-A / SAN-B) where each
+# HBA and storage port connects to a specific fabric. The FLOGI check
+# ensures zones are only created between endpoints that can actually
+# communicate through this fabric.
+#
+# When false, the role creates zones for ALL HBA × storage port combinations
+# regardless of which fabric they are on (original behaviour).
+filter_by_switch_logins: true
+
+# ---------------------------------------------------------------------------
+# Cisco MDS Switch
+# ---------------------------------------------------------------------------
+# VSAN ID where zones and zoneset are managed
+mds_vsan_id: 1
+
+# Name of the existing active zoneset to append new zones to
+zoneset_name: ""
+
+# Whether to activate the zoneset after adding new zones
+# Set to "activate" to activate, or "no_activate" to skip
+zoneset_action: "activate"
+
+# MDS connection variables (used by cisco.nxos modules)
+# These can also be set via inventory or environment variables
+# ansible_network_os: cisco.nxos.nxos
+# ansible_connection: ansible.netcommon.network_cli
+# ansible_user: admin
+# ansible_password: ""
+# ansible_become: true
+# ansible_become_method: enable

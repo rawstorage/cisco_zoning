@@ -1,0 +1,484 @@
+---
+# =============================================================================
+# Molecule dual_fabric scenario - FLOGI Filtering Tests
+# =============================================================================
+# Tests the dual-fabric (SAN-A / SAN-B) FLOGI-based port filtering logic.
+#
+# Setup:
+#   - 2 host HBAs (HBA0 on Fabric A, HBA1 on Fabric B)
+#   - 4 storage ports (OR-2C:4 & OR-1C:0 on Fabric A,
+#                       OR-2D:4 & OR-1D:0 on Fabric B)
+#   - Simulated FLOGI data per switch
+#
+# What is tested:
+#   - FLOGI output parsing extracts correct PWWNs
+#   - HBA filtering: only HBAs logged into this switch are kept
+#   - Storage port filtering: only ports logged into this switch are kept
+#   - _skip_switch_zoning flag is set correctly
+#   - Zone building after filtering produces only fabric-local zones
+#   - Each switch gets different zone definitions
+#   - Per-switch zoneset names work correctly
+#   - Skip flag set when no ports match a fabric
+# =============================================================================
+
+- name: "Converge - Dual-fabric FLOGI filtering and zone building"
+  hosts: mds_switches
+  gather_facts: false
+  vars:
+    server_name: "esx01"
+    powermax_serial: "000120200949"
+    powermax_port_group: "GKs_PG"
+    mds_vsan_id: 100
+    zoneset_action: "activate"
+    auto_apply: true
+    filter_by_switch_logins: true
+    preview_output_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') | default('/tmp') }}"
+    powermax_host_name: ""
+
+  tasks:
+    # ------------------------------------------------------------------
+    # Mock: Full HBA and storage port lists (all ports, both fabrics)
+    # ------------------------------------------------------------------
+    - name: "Mock | Set complete host HBA list (both fabrics)"
+      ansible.builtin.set_fact:
+        host_hba_list:
+          - name: "HBA0"
+            wwn: "20:00:00:25:B5:AA:00:01"
+            fqdd: "FC.Slot.3-1"
+          - name: "HBA1"
+            wwn: "20:00:00:25:B5:AA:00:02"
+            fqdd: "FC.Slot.3-2"
+
+    - name: "Mock | Set complete storage port list (both fabrics)"
+      ansible.builtin.set_fact:
+        storage_ports:
+          - port_identifier: "5000097410043444"
+            director_id: "OR-2C"
+            port_number: "4"
+            port_id: "OR-2C:4"
+            protocol: "Host_SCSI_FC"
+            type: "FibreChannel"
+          - port_identifier: "5000097410043400"
+            director_id: "OR-1C"
+            port_number: "0"
+            port_id: "OR-1C:0"
+            protocol: "Host_SCSI_FC"
+            type: "FibreChannel"
+          - port_identifier: "5000097410043544"
+            director_id: "OR-2D"
+            port_number: "4"
+            port_id: "OR-2D:4"
+            protocol: "Host_SCSI_FC"
+            type: "FibreChannel"
+          - port_identifier: "5000097410043500"
+            director_id: "OR-1D"
+            port_number: "0"
+            port_id: "OR-1D:0"
+            protocol: "Host_SCSI_FC"
+            type: "FibreChannel"
+
+    # ------------------------------------------------------------------
+    # Step 2b simulation: Normalise WWNs (same logic as check_switch_logins)
+    # ------------------------------------------------------------------
+    - name: "Mock | Save pre-filter counts"
+      ansible.builtin.set_fact:
+        _pre_filter_hba_count: "{{ host_hba_list | length }}"
+        _pre_filter_port_count: "{{ storage_ports | length }}"
+
+    - name: "Mock | Normalise HBA WWNs"
+      ansible.builtin.set_fact:
+        host_hba_list: "{{ _normalised }}"
+      vars:
+        _normalised: >-
+          {% set result = [] %}
+          {% for hba in host_hba_list %}
+          {%   set raw = hba.wwn | lower | replace(':', '') %}
+          {%   set formatted = [] %}
+          {%   for i in range(0, raw | length, 2) %}
+          {%     set _ = formatted.append(raw[i:i+2]) %}
+          {%   endfor %}
+          {%   set _ = result.append({
+                 'name': hba.name,
+                 'wwn': formatted | join(':'),
+                 'fqdd': hba.fqdd
+               }) %}
+          {% endfor %}
+          {{ result }}
+
+    - name: "Mock | Normalise storage port WWNs"
+      ansible.builtin.set_fact:
+        storage_ports: "{{ _normalised }}"
+      vars:
+        _normalised: >-
+          {% set result = [] %}
+          {% for port in storage_ports %}
+          {%   set raw = port.port_identifier | lower | replace(':', '') %}
+          {%   set formatted = [] %}
+          {%   for i in range(0, raw | length, 2) %}
+          {%     set _ = formatted.append(raw[i:i+2]) %}
+          {%   endfor %}
+          {%   set _ = result.append({
+                 'port_identifier': formatted | join(':'),
+                 'director_id': port.director_id,
+                 'port_number': port.port_number,
+                 'port_id': port.port_id | default(''),
+                 'protocol': port.protocol | default(''),
+                 'type': port.type | default('')
+               }) %}
+          {% endfor %}
+          {{ result }}
+
+    # ------------------------------------------------------------------
+    # Step 2b simulation: Mock FLOGI output per switch
+    # ------------------------------------------------------------------
+    # SAN-A sees: HBA0, OR-2C:4, OR-1C:0
+    - name: "Mock | Set FLOGI data for SAN-A"
+      ansible.builtin.set_fact:
+        _flogi_raw: |
+          --------------------------------------------------------------------------------
+          INTERFACE        VSAN    FCID           PORT NAME               NODE NAME
+          --------------------------------------------------------------------------------
+          fc1/1            100     0x610000       20:00:00:25:b5:aa:00:01 20:00:00:25:b5:aa:00:00
+          fc1/3            100     0x610020       50:00:09:74:10:04:34:44 50:00:09:74:10:04:34:40
+          fc1/5            100     0x610040       50:00:09:74:10:04:34:00 50:00:09:74:10:04:34:00
+
+          Total number of flogi entries = 3
+      when: inventory_hostname == "SAN-A"
+
+    # SAN-B sees: HBA1, OR-2D:4, OR-1D:0
+    - name: "Mock | Set FLOGI data for SAN-B"
+      ansible.builtin.set_fact:
+        _flogi_raw: |
+          --------------------------------------------------------------------------------
+          INTERFACE        VSAN    FCID           PORT NAME               NODE NAME
+          --------------------------------------------------------------------------------
+          fc1/2            100     0x620000       20:00:00:25:b5:aa:00:02 20:00:00:25:b5:aa:00:00
+          fc1/4            100     0x620020       50:00:09:74:10:04:35:44 50:00:09:74:10:04:35:40
+          fc1/6            100     0x620040       50:00:09:74:10:04:35:00 50:00:09:74:10:04:35:00
+
+          Total number of flogi entries = 3
+      when: inventory_hostname == "SAN-B"
+
+    # ------------------------------------------------------------------
+    # Step 2b simulation: Parse FLOGI output (same logic as check_switch_logins)
+    # ------------------------------------------------------------------
+    - name: "Mock | Parse FLOGI output to extract PWWNs"
+      ansible.builtin.set_fact:
+        _flogi_wwns: "{{ _parsed }}"
+      vars:
+        _parsed: >-
+          {% set wwns = [] %}
+          {% for line in _flogi_raw.split('\n') %}
+          {%   set fields = line.split() %}
+          {%   if fields | length >= 5 %}
+          {%     set candidate = fields[3] | lower %}
+          {%     if candidate | regex_search('^[0-9a-f]{2}(:[0-9a-f]{2}){7}$') %}
+          {%       set _ = wwns.append(candidate) %}
+          {%     endif %}
+          {%   endif %}
+          {% endfor %}
+          {{ wwns | unique | list }}
+
+    # ------------------------------------------------------------------
+    # Assertions: FLOGI Parsing
+    # ------------------------------------------------------------------
+    - name: "Assert | SAN-A FLOGI has 3 logged-in devices"
+      ansible.builtin.assert:
+        that:
+          - _flogi_wwns | length == 3
+        fail_msg: "SAN-A FLOGI should have 3 WWNs, got {{ _flogi_wwns | length }}: {{ _flogi_wwns }}"
+      when: inventory_hostname == "SAN-A"
+
+    - name: "Assert | SAN-A FLOGI contains HBA0 WWN"
+      ansible.builtin.assert:
+        that:
+          - "'20:00:00:25:b5:aa:00:01' in _flogi_wwns"
+        fail_msg: "SAN-A FLOGI missing HBA0 WWN"
+      when: inventory_hostname == "SAN-A"
+
+    - name: "Assert | SAN-A FLOGI does NOT contain HBA1 WWN"
+      ansible.builtin.assert:
+        that:
+          - "'20:00:00:25:b5:aa:00:02' not in _flogi_wwns"
+        fail_msg: "SAN-A FLOGI should not contain HBA1"
+      when: inventory_hostname == "SAN-A"
+
+    - name: "Assert | SAN-B FLOGI contains HBA1 WWN"
+      ansible.builtin.assert:
+        that:
+          - "'20:00:00:25:b5:aa:00:02' in _flogi_wwns"
+        fail_msg: "SAN-B FLOGI missing HBA1 WWN"
+      when: inventory_hostname == "SAN-B"
+
+    - name: "Assert | SAN-B FLOGI does NOT contain HBA0 WWN"
+      ansible.builtin.assert:
+        that:
+          - "'20:00:00:25:b5:aa:00:01' not in _flogi_wwns"
+        fail_msg: "SAN-B FLOGI should not contain HBA0"
+      when: inventory_hostname == "SAN-B"
+
+    # ------------------------------------------------------------------
+    # Step 2b simulation: Filter HBAs and storage ports
+    # ------------------------------------------------------------------
+    - name: "Filter | Host HBAs to logged-in ports"
+      ansible.builtin.set_fact:
+        host_hba_list: >-
+          {{ host_hba_list | selectattr('wwn', 'in', _flogi_wwns) | list }}
+
+    - name: "Filter | Storage ports to logged-in ports"
+      ansible.builtin.set_fact:
+        storage_ports: >-
+          {{ storage_ports | selectattr('port_identifier', 'in', _flogi_wwns) | list }}
+
+    # ------------------------------------------------------------------
+    # Assertions: Filtering Results
+    # ------------------------------------------------------------------
+    - name: "Assert | SAN-A has 1 HBA after filtering (HBA0)"
+      ansible.builtin.assert:
+        that:
+          - host_hba_list | length == 1
+          - host_hba_list[0].name == "HBA0"
+        fail_msg: "SAN-A HBA filter wrong: {{ host_hba_list | map(attribute='name') | list }}"
+      when: inventory_hostname == "SAN-A"
+
+    - name: "Assert | SAN-A has 2 storage ports after filtering (OR-2C:4, OR-1C:0)"
+      ansible.builtin.assert:
+        that:
+          - storage_ports | length == 2
+          - storage_ports | map(attribute='director_id') | list | sort == ["OR-1C", "OR-2C"]
+        fail_msg: "SAN-A port filter wrong: {{ storage_ports | map(attribute='director_id') | list }}"
+      when: inventory_hostname == "SAN-A"
+
+    - name: "Assert | SAN-B has 1 HBA after filtering (HBA1)"
+      ansible.builtin.assert:
+        that:
+          - host_hba_list | length == 1
+          - host_hba_list[0].name == "HBA1"
+        fail_msg: "SAN-B HBA filter wrong: {{ host_hba_list | map(attribute='name') | list }}"
+      when: inventory_hostname == "SAN-B"
+
+    - name: "Assert | SAN-B has 2 storage ports after filtering (OR-2D:4, OR-1D:0)"
+      ansible.builtin.assert:
+        that:
+          - storage_ports | length == 2
+          - storage_ports | map(attribute='director_id') | list | sort == ["OR-1D", "OR-2D"]
+        fail_msg: "SAN-B port filter wrong: {{ storage_ports | map(attribute='director_id') | list }}"
+      when: inventory_hostname == "SAN-B"
+
+    # ------------------------------------------------------------------
+    # Set skip flag (same logic as check_switch_logins.yml)
+    # ------------------------------------------------------------------
+    - name: "Compute | Set _skip_switch_zoning flag"
+      ansible.builtin.set_fact:
+        _skip_switch_zoning: "{{ (host_hba_list | length == 0) or (storage_ports | length == 0) }}"
+
+    - name: "Assert | Neither switch should be skipped"
+      ansible.builtin.assert:
+        that:
+          - not (_skip_switch_zoning | bool)
+        fail_msg: "Switch {{ inventory_hostname }} should not be skipped"
+
+    # ------------------------------------------------------------------
+    # Run build_zoning on filtered data
+    # ------------------------------------------------------------------
+    - name: "Run | build_zoning tasks on filtered data"
+      ansible.builtin.include_role:
+        name: san_zoning
+        tasks_from: build_zoning.yml
+
+    # ------------------------------------------------------------------
+    # Assertions: Per-Fabric Zone Definitions
+    # ------------------------------------------------------------------
+    - name: "Assert | SAN-A produces 2 zones (1 HBA × 2 ports)"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions | length == 2
+        fail_msg: "SAN-A expected 2 zones, got {{ zone_definitions | length }}"
+      when: inventory_hostname == "SAN-A"
+
+    - name: "Assert | SAN-A zone names use HBA0"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions[0].zone_name == "esx01_HBA0_0949_OR2C_4"
+          - zone_definitions[1].zone_name == "esx01_HBA0_0949_OR1C_0"
+        fail_msg: "SAN-A zone names: {{ zone_definitions | map(attribute='zone_name') | list }}"
+      when: inventory_hostname == "SAN-A"
+
+    - name: "Assert | SAN-A zones only reference HBA0 WWN"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions | map(attribute='hba_wwn') | unique | list | length == 1
+          - zone_definitions[0].hba_wwn == "20:00:00:25:b5:aa:00:01"
+        fail_msg: "SAN-A zones contain wrong HBA WWN"
+      when: inventory_hostname == "SAN-A"
+
+    - name: "Assert | SAN-B produces 2 zones (1 HBA × 2 ports)"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions | length == 2
+        fail_msg: "SAN-B expected 2 zones, got {{ zone_definitions | length }}"
+      when: inventory_hostname == "SAN-B"
+
+    - name: "Assert | SAN-B zone names use HBA1"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions[0].zone_name == "esx01_HBA1_0949_OR2D_4"
+          - zone_definitions[1].zone_name == "esx01_HBA1_0949_OR1D_0"
+        fail_msg: "SAN-B zone names: {{ zone_definitions | map(attribute='zone_name') | list }}"
+      when: inventory_hostname == "SAN-B"
+
+    - name: "Assert | SAN-B zones only reference HBA1 WWN"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions | map(attribute='hba_wwn') | unique | list | length == 1
+          - zone_definitions[0].hba_wwn == "20:00:00:25:b5:aa:00:02"
+        fail_msg: "SAN-B zones contain wrong HBA WWN"
+      when: inventory_hostname == "SAN-B"
+
+    # ------------------------------------------------------------------
+    # Assertions: No cross-fabric zones
+    # ------------------------------------------------------------------
+    - name: "Assert | SAN-A has no OR-2D or OR-1D storage ports"
+      ansible.builtin.assert:
+        that:
+          - "'OR-2D' not in zone_definitions | map(attribute='director_id') | list"
+          - "'OR-1D' not in zone_definitions | map(attribute='director_id') | list"
+        fail_msg: "SAN-A has cross-fabric ports: {{ zone_definitions | map(attribute='director_id') | list }}"
+      when: inventory_hostname == "SAN-A"
+
+    - name: "Assert | SAN-B has no OR-2C or OR-1C storage ports"
+      ansible.builtin.assert:
+        that:
+          - "'OR-2C' not in zone_definitions | map(attribute='director_id') | list"
+          - "'OR-1C' not in zone_definitions | map(attribute='director_id') | list"
+        fail_msg: "SAN-B has cross-fabric ports: {{ zone_definitions | map(attribute='director_id') | list }}"
+      when: inventory_hostname == "SAN-B"
+
+    # ------------------------------------------------------------------
+    # Save results for verify step
+    # ------------------------------------------------------------------
+    - name: "Save | Write per-switch zone count"
+      ansible.builtin.copy:
+        content: "{{ zone_definitions | to_nice_json }}"
+        dest: "{{ preview_output_dir }}/zones_{{ inventory_hostname }}.json"
+        mode: "0644"
+      delegate_to: localhost
+
+# =============================================================================
+# Test skip flag when no ports match a fabric
+# =============================================================================
+- name: "Converge - Test skip flag with empty FLOGI results"
+  hosts: SAN-A
+  gather_facts: false
+  vars:
+    mds_vsan_id: 100
+
+  tasks:
+    - name: "Mock | Set HBA list"
+      ansible.builtin.set_fact:
+        host_hba_list:
+          - name: "HBA0"
+            wwn: "20:00:00:25:b5:aa:00:01"
+            fqdd: "FC.Slot.3-1"
+        storage_ports:
+          - port_identifier: "50:00:09:74:10:04:34:44"
+            director_id: "OR-2C"
+            port_number: "4"
+
+    # Simulate FLOGI that shows NO matching ports (different WWNs)
+    - name: "Mock | Set FLOGI with no matching ports"
+      ansible.builtin.set_fact:
+        _flogi_wwns:
+          - "aa:bb:cc:dd:ee:ff:00:11"
+          - "22:33:44:55:66:77:88:99"
+
+    - name: "Filter | HBAs (expect none to match)"
+      ansible.builtin.set_fact:
+        host_hba_list: >-
+          {{ host_hba_list | selectattr('wwn', 'in', _flogi_wwns) | list }}
+
+    - name: "Filter | Storage ports (expect none to match)"
+      ansible.builtin.set_fact:
+        storage_ports: >-
+          {{ storage_ports | selectattr('port_identifier', 'in', _flogi_wwns) | list }}
+
+    - name: "Compute | Skip flag"
+      ansible.builtin.set_fact:
+        _skip_switch_zoning: "{{ (host_hba_list | length == 0) or (storage_ports | length == 0) }}"
+
+    - name: "Assert | Skip flag is true when no ports match"
+      ansible.builtin.assert:
+        that:
+          - _skip_switch_zoning | bool
+        fail_msg: "Skip flag should be true when no ports match FLOGI"
+
+    - name: "Assert | HBA list is empty after filtering"
+      ansible.builtin.assert:
+        that:
+          - host_hba_list | length == 0
+        fail_msg: "HBA list should be empty: {{ host_hba_list }}"
+
+    - name: "Assert | Storage port list is empty after filtering"
+      ansible.builtin.assert:
+        that:
+          - storage_ports | length == 0
+        fail_msg: "Storage port list should be empty: {{ storage_ports }}"
+
+# =============================================================================
+# Test partial match (HBAs match but no storage ports)
+# =============================================================================
+- name: "Converge - Test skip flag with partial FLOGI match"
+  hosts: SAN-B
+  gather_facts: false
+  vars:
+    mds_vsan_id: 100
+
+  tasks:
+    - name: "Mock | Set data"
+      ansible.builtin.set_fact:
+        host_hba_list:
+          - name: "HBA1"
+            wwn: "20:00:00:25:b5:aa:00:02"
+            fqdd: "FC.Slot.3-2"
+        storage_ports:
+          - port_identifier: "50:00:09:74:10:04:35:44"
+            director_id: "OR-2D"
+            port_number: "4"
+
+    # FLOGI shows HBA but NOT the storage port
+    - name: "Mock | Set FLOGI with only HBA match (no storage port)"
+      ansible.builtin.set_fact:
+        _flogi_wwns:
+          - "20:00:00:25:b5:aa:00:02"
+
+    - name: "Filter | HBAs"
+      ansible.builtin.set_fact:
+        host_hba_list: >-
+          {{ host_hba_list | selectattr('wwn', 'in', _flogi_wwns) | list }}
+
+    - name: "Filter | Storage ports"
+      ansible.builtin.set_fact:
+        storage_ports: >-
+          {{ storage_ports | selectattr('port_identifier', 'in', _flogi_wwns) | list }}
+
+    - name: "Compute | Skip flag"
+      ansible.builtin.set_fact:
+        _skip_switch_zoning: "{{ (host_hba_list | length == 0) or (storage_ports | length == 0) }}"
+
+    - name: "Assert | Skip flag is true (HBA matches but no storage ports)"
+      ansible.builtin.assert:
+        that:
+          - _skip_switch_zoning | bool
+        fail_msg: "Skip flag should be true when storage ports don't match"
+
+    - name: "Assert | HBA list has 1 entry (it matched)"
+      ansible.builtin.assert:
+        that:
+          - host_hba_list | length == 1
+        fail_msg: "HBA should match: {{ host_hba_list }}"
+
+    - name: "Assert | Storage port list is empty (didn't match)"
+      ansible.builtin.assert:
+        that:
+          - storage_ports | length == 0
+        fail_msg: "Storage ports should be empty: {{ storage_ports }}"

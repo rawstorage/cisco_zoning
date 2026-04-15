@@ -1,0 +1,89 @@
+---
+# =============================================================================
+# san_zoning role - Main Task Orchestrator
+# =============================================================================
+# This role automates end-to-end FC SAN provisioning and zoning:
+#   1.  Gather online HBA WWNs from Dell OpenManage (iDRAC)
+#   2.  Query PowerMax Unisphere for storage port WWNs in a port group
+#   2b. Check switch FLOGI database and filter to logged-in ports (optional)
+#   3.  Compute 1:1 zone definitions (host HBA <-> storage port)
+#   3b. Preview all proposed changes and save to file
+#   3c. Prompt for user confirmation (unless auto_apply=true)
+#   4.  Create/update host on PowerMax with HBA initiator WWNs
+#   5.  Push device-aliases, zones, and zoneset updates to Cisco MDS
+#
+# Execution modes:
+#   auto_apply: false (default) - show plan, pause for confirmation, then apply
+#   auto_apply: true            - show plan, apply immediately (no pause)
+#
+# Dual-fabric support (SAN-A / SAN-B):
+#   When filter_by_switch_logins=true (default), step 2b queries the FLOGI
+#   database on the current MDS switch to discover which HBAs and storage
+#   ports are logged into THIS fabric. Zones are only created between ports
+#   that exist on the same fabric. Put both switches in the mds_switches
+#   inventory group and the role runs once per switch automatically.
+# =============================================================================
+
+- name: Validate required variables are set
+  ansible.builtin.assert:
+    that:
+      - idrac_host | length > 0
+      - idrac_password | length > 0
+      - server_name | length > 0
+      - unisphere_host | length > 0
+      - unisphere_password | length > 0
+      - powermax_serial | length > 0
+      - powermax_port_group | length > 0
+      - zoneset_name | length > 0
+      - mds_vsan_id is defined
+    fail_msg: >-
+      Missing required variables. Please set: idrac_host, idrac_password,
+      server_name, unisphere_host, unisphere_password, powermax_serial,
+      powermax_port_group, zoneset_name, and mds_vsan_id.
+
+- name: Display execution mode
+  ansible.builtin.debug:
+    msg: >-
+      Running on {{ inventory_hostname }} in
+      {{ 'AUTO-APPLY' if (auto_apply | bool) else 'INTERACTIVE' }} mode.
+      {{ 'Changes will be applied without confirmation.' if (auto_apply | bool) else
+         'You will be prompted to confirm before any changes are applied.' }}
+      Fabric login filtering: {{ 'ENABLED' if (filter_by_switch_logins | bool) else 'DISABLED' }}.
+
+- name: "Step 1: Gather online HBA ports from Dell OpenManage"
+  ansible.builtin.include_tasks: gather_hba.yml
+
+- name: "Step 2: Query PowerMax port group for target storage port WWNs"
+  ansible.builtin.include_tasks: gather_powermax.yml
+
+- name: "Step 2b: Filter to ports logged into this switch fabric"
+  ansible.builtin.include_tasks: check_switch_logins.yml
+  when: filter_by_switch_logins | bool
+
+- name: "Step 3: Build zone definitions and PowerMax host initiator list"
+  ansible.builtin.include_tasks: build_zoning.yml
+  when: not (_skip_switch_zoning | default(false) | bool)
+
+- name: "Step 3b: Preview all proposed changes"
+  ansible.builtin.include_tasks: preview_changes.yml
+  when: not (_skip_switch_zoning | default(false) | bool)
+
+- name: "Step 3c: Confirm changes with operator"
+  ansible.builtin.include_tasks: prompt_confirm.yml
+  when: not (_skip_switch_zoning | default(false) | bool)
+
+- name: "Step 4: Create host on PowerMax array"
+  ansible.builtin.include_tasks: create_powermax_host.yml
+  when: not (_skip_switch_zoning | default(false) | bool)
+
+- name: "Step 5: Configure Cisco MDS zoning"
+  ansible.builtin.include_tasks: configure_mds.yml
+  when: not (_skip_switch_zoning | default(false) | bool)
+
+- name: Display skip notice for this switch
+  ansible.builtin.debug:
+    msg: >-
+      No changes applied on {{ inventory_hostname }} (VSAN {{ mds_vsan_id }}) -
+      no matching HBAs or storage ports are logged into this fabric.
+      This is expected in a dual-fabric setup.
+  when: _skip_switch_zoning | default(false) | bool

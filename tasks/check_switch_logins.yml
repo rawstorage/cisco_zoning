@@ -1,0 +1,197 @@
+---
+# =============================================================================
+# san_zoning role - Step 2b: Check Switch FLOGI Database & Filter Ports
+# =============================================================================
+# Queries the MDS switch FLOGI (Fabric Login) database to determine which
+# host HBAs and PowerMax storage ports are physically logged into THIS
+# specific switch/fabric.
+#
+# In a dual-fabric SAN setup (SAN-A / SAN-B):
+#   - HBA0 might connect to Fabric A, HBA1 to Fabric B
+#   - PowerMax directors OR-2C/OR-1C might be on Fabric A,
+#     OR-2D/OR-1D on Fabric B
+#   - Each MDS switch only sees devices on its own fabric
+#
+# This step:
+#   1. Normalises HBA and storage port WWNs to MDS colon format
+#   2. Runs 'show flogi database vsan <id>' on the current switch
+#   3. Parses the output to extract logged-in PWWNs
+#   4. Filters host_hba_list and storage_ports to logged-in entries only
+#   5. Sets _skip_switch_zoning=true if either list is empty
+#
+# The remaining role steps (build zones, preview, confirm, apply) check
+# _skip_switch_zoning and gracefully skip if there is nothing to zone
+# on this particular fabric.
+# =============================================================================
+
+# ---- WWN Normalisation (for FLOGI comparison) ----
+# FLOGI database returns PWWNs in colon-delimited lowercase (xx:xx:xx:xx:xx:xx:xx:xx).
+# We must normalise HBA and storage port WWNs to the same format before comparing.
+# This is the same logic used later in build_zoning.yml (idempotent, safe to repeat).
+
+- name: Save pre-filter counts for reporting
+  ansible.builtin.set_fact:
+    _pre_filter_hba_count: "{{ host_hba_list | length }}"
+    _pre_filter_port_count: "{{ storage_ports | length }}"
+
+- name: Normalise HBA WWNs for FLOGI comparison (colon-delimited lowercase)
+  ansible.builtin.set_fact:
+    host_hba_list: "{{ _normalised_hbas }}"
+  vars:
+    _normalised_hbas: >-
+      {% set result = [] %}
+      {% for hba in host_hba_list %}
+      {%   set raw = hba.wwn | lower | replace(':', '') %}
+      {%   set formatted = [] %}
+      {%   for i in range(0, raw | length, 2) %}
+      {%     set _ = formatted.append(raw[i:i+2]) %}
+      {%   endfor %}
+      {%   set _ = result.append({
+             'name': hba.name,
+             'wwn': formatted | join(':'),
+             'fqdd': hba.fqdd
+           }) %}
+      {% endfor %}
+      {{ result }}
+
+- name: Normalise storage port WWNs for FLOGI comparison (colon-delimited lowercase)
+  ansible.builtin.set_fact:
+    storage_ports: "{{ _normalised_ports }}"
+  vars:
+    _normalised_ports: >-
+      {% set result = [] %}
+      {% for port in storage_ports %}
+      {%   set raw = port.port_identifier | lower | replace(':', '') %}
+      {%   set formatted = [] %}
+      {%   for i in range(0, raw | length, 2) %}
+      {%     set _ = formatted.append(raw[i:i+2]) %}
+      {%   endfor %}
+      {%   set _ = result.append({
+             'port_identifier': formatted | join(':'),
+             'director_id': port.director_id,
+             'port_number': port.port_number,
+             'port_id': port.port_id | default(''),
+             'protocol': port.protocol | default(''),
+             'type': port.type | default('')
+           }) %}
+      {% endfor %}
+      {{ result }}
+
+# ---- Query FLOGI Database ----
+
+- name: Query FLOGI database on {{ inventory_hostname }} for VSAN {{ mds_vsan_id }}
+  cisco.nxos.nxos_command:
+    commands:
+      - "show flogi database vsan {{ mds_vsan_id }}"
+  register: _flogi_output
+
+- name: Debug - Show raw FLOGI output
+  ansible.builtin.debug:
+    var: _flogi_output.stdout_lines
+    verbosity: 1
+
+# ---- Parse FLOGI Output ----
+# Typical 'show flogi database' output:
+#
+#   INTERFACE  VSAN  FCID       PORT NAME               NODE NAME
+#   fc1/1      100   0x610000   20:00:00:25:b5:aa:00:01 20:00:00:25:b5:aa:00:00
+#   fc1/3      100   0x610020   50:00:09:74:10:04:34:44 50:00:09:74:10:04:34:40
+#
+# We extract the PORT NAME (4th whitespace-delimited field) from each data line.
+# A valid PWWN matches the pattern: xx:xx:xx:xx:xx:xx:xx:xx (23 chars, lowercase hex).
+
+- name: Extract logged-in PWWNs from FLOGI database
+  ansible.builtin.set_fact:
+    _flogi_wwns: "{{ _parsed_wwns }}"
+  vars:
+    _parsed_wwns: >-
+      {% set wwns = [] %}
+      {% for line in _flogi_output.stdout[0].split('\n') %}
+      {%   set fields = line.split() %}
+      {%   if fields | length >= 5 %}
+      {%     set candidate = fields[3] | lower %}
+      {%     if candidate | regex_search('^[0-9a-f]{2}(:[0-9a-f]{2}){7}$') %}
+      {%       set _ = wwns.append(candidate) %}
+      {%     endif %}
+      {%   endif %}
+      {% endfor %}
+      {{ wwns | unique | list }}
+
+- name: Display logged-in devices on {{ inventory_hostname }}
+  ansible.builtin.debug:
+    msg: |
+      FLOGI database for {{ inventory_hostname }} (VSAN {{ mds_vsan_id }}):
+        {{ _flogi_wwns | length }} logged-in device(s):
+      {% for wwn in _flogi_wwns %}
+          {{ wwn }}
+      {% endfor %}
+
+# ---- Filter Host HBAs ----
+
+- name: Filter host HBAs to ports logged into {{ inventory_hostname }}
+  ansible.builtin.set_fact:
+    host_hba_list: "{{ _logged_in_hbas }}"
+  vars:
+    _logged_in_hbas: >-
+      {{ host_hba_list | selectattr('wwn', 'in', _flogi_wwns) | list }}
+
+- name: Display HBA filter results for {{ inventory_hostname }}
+  ansible.builtin.debug:
+    msg: |
+      Host HBA filter for {{ inventory_hostname }}:
+        {{ host_hba_list | length }} of {{ _pre_filter_hba_count }} HBA(s) logged in:
+      {% for hba in host_hba_list %}
+          {{ hba.name }}: {{ hba.wwn }} ({{ hba.fqdd }})
+      {% endfor %}
+      {% if host_hba_list | length == 0 %}
+        (none - no host HBAs are connected to this fabric)
+      {% endif %}
+
+# ---- Filter Storage Ports ----
+
+- name: Filter storage ports to ports logged into {{ inventory_hostname }}
+  ansible.builtin.set_fact:
+    storage_ports: "{{ _logged_in_ports }}"
+  vars:
+    _logged_in_ports: >-
+      {{ storage_ports | selectattr('port_identifier', 'in', _flogi_wwns) | list }}
+
+- name: Display storage port filter results for {{ inventory_hostname }}
+  ansible.builtin.debug:
+    msg: |
+      Storage port filter for {{ inventory_hostname }}:
+        {{ storage_ports | length }} of {{ _pre_filter_port_count }} port(s) logged in:
+      {% for sp in storage_ports %}
+          {{ sp.director_id }}:{{ sp.port_number }} - {{ sp.port_identifier }}
+      {% endfor %}
+      {% if storage_ports | length == 0 %}
+        (none - no PowerMax ports are connected to this fabric)
+      {% endif %}
+
+# ---- Set Skip Flag ----
+
+- name: Determine if zoning should be skipped for {{ inventory_hostname }}
+  ansible.builtin.set_fact:
+    _skip_switch_zoning: "{{ (host_hba_list | length == 0) or (storage_ports | length == 0) }}"
+
+- name: Notify - skipping zoning on {{ inventory_hostname }}
+  ansible.builtin.debug:
+    msg: >-
+      SKIPPING zoning on {{ inventory_hostname }} (VSAN {{ mds_vsan_id }}) -
+      {{ 'no host HBAs' if host_hba_list | length == 0 else 'no storage ports' }}
+      are logged into this switch.
+      This is normal in a dual-fabric setup where each HBA and storage port
+      connects to a specific fabric.
+  when: _skip_switch_zoning | bool
+
+- name: Display fabric zoning summary for {{ inventory_hostname }}
+  ansible.builtin.debug:
+    msg: |
+      ====================================================================
+      Fabric Summary for {{ inventory_hostname }} (VSAN {{ mds_vsan_id }})
+      ====================================================================
+        Host HBAs on this fabric:    {{ host_hba_list | length }}
+        Storage ports on this fabric: {{ storage_ports | length }}
+        Zones to create:              {{ (host_hba_list | length) * (storage_ports | length) }}
+      ====================================================================
+  when: not (_skip_switch_zoning | bool)

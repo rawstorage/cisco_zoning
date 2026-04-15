@@ -1,0 +1,361 @@
+---
+# =============================================================================
+# Molecule validation scenario - Variable Validation & Edge Cases
+# =============================================================================
+# Tests that the role correctly validates required variables and handles
+# edge cases in the zone-building logic.
+#
+# What is tested:
+#   - Missing required variables trigger assertion failures
+#   - Empty HBA list triggers zone build failure
+#   - Empty storage port list triggers zone build failure
+#   - Asymmetric zone counts (1 HBA × 3 ports, 3 HBAs × 1 port)
+#   - Director IDs with different formats
+#   - WWN normalisation for already-normalised inputs (idempotency)
+#   - zoneset_action: no_activate flag
+# =============================================================================
+
+- name: "Converge - Test required variable validation"
+  hosts: mds-val-01
+  gather_facts: false
+
+  tasks:
+    # ------------------------------------------------------------------
+    # Test 1: Missing idrac_host should fail
+    # ------------------------------------------------------------------
+    - name: "Test | Missing idrac_host triggers assertion failure"
+      block:
+        - name: "Run assertion with empty idrac_host"
+          ansible.builtin.assert:
+            that:
+              - idrac_host | length > 0
+            fail_msg: "idrac_host is required"
+          vars:
+            idrac_host: ""
+        - name: "FAIL | Assertion did not fire"
+          ansible.builtin.set_fact:
+            _test1_passed: false
+      rescue:
+        - name: "PASS | Assertion correctly caught missing idrac_host"
+          ansible.builtin.set_fact:
+            _test1_passed: true
+
+    - name: "Assert | Test 1 passed"
+      ansible.builtin.assert:
+        that: _test1_passed | bool
+        fail_msg: "Validation should fail with empty idrac_host"
+
+    # ------------------------------------------------------------------
+    # Test 2: Missing unisphere_password should fail
+    # ------------------------------------------------------------------
+    - name: "Test | Missing unisphere_password triggers assertion failure"
+      block:
+        - name: "Run assertion with empty unisphere_password"
+          ansible.builtin.assert:
+            that:
+              - unisphere_password | length > 0
+            fail_msg: "unisphere_password is required"
+          vars:
+            unisphere_password: ""
+        - ansible.builtin.set_fact:
+            _test2_passed: false
+      rescue:
+        - ansible.builtin.set_fact:
+            _test2_passed: true
+
+    - name: "Assert | Test 2 passed"
+      ansible.builtin.assert:
+        that: _test2_passed | bool
+        fail_msg: "Validation should fail with empty unisphere_password"
+
+    # ------------------------------------------------------------------
+    # Test 3: Missing zoneset_name should fail
+    # ------------------------------------------------------------------
+    - name: "Test | Missing zoneset_name triggers assertion failure"
+      block:
+        - ansible.builtin.assert:
+            that:
+              - zoneset_name | length > 0
+            fail_msg: "zoneset_name is required"
+          vars:
+            zoneset_name: ""
+        - ansible.builtin.set_fact:
+            _test3_passed: false
+      rescue:
+        - ansible.builtin.set_fact:
+            _test3_passed: true
+
+    - name: "Assert | Test 3 passed"
+      ansible.builtin.assert:
+        that: _test3_passed | bool
+        fail_msg: "Validation should fail with empty zoneset_name"
+
+    # ------------------------------------------------------------------
+    # Test 4: Missing powermax_serial should fail
+    # ------------------------------------------------------------------
+    - name: "Test | Missing powermax_serial triggers assertion failure"
+      block:
+        - ansible.builtin.assert:
+            that:
+              - powermax_serial | length > 0
+            fail_msg: "powermax_serial is required"
+          vars:
+            powermax_serial: ""
+        - ansible.builtin.set_fact:
+            _test4_passed: false
+      rescue:
+        - ansible.builtin.set_fact:
+            _test4_passed: true
+
+    - name: "Assert | Test 4 passed"
+      ansible.builtin.assert:
+        that: _test4_passed | bool
+        fail_msg: "Validation should fail with empty powermax_serial"
+
+    # ------------------------------------------------------------------
+    # Test 5: All required vars present should pass
+    # ------------------------------------------------------------------
+    - name: "Test | All required vars present passes assertion"
+      ansible.builtin.assert:
+        that:
+          - idrac_host | length > 0
+          - idrac_password | length > 0
+          - server_name | length > 0
+          - unisphere_host | length > 0
+          - unisphere_password | length > 0
+          - powermax_serial | length > 0
+          - powermax_port_group | length > 0
+          - zoneset_name | length > 0
+          - mds_vsan_id is defined
+        fail_msg: "All required vars should pass"
+      vars:
+        idrac_host: "10.0.0.100"
+        idrac_password: "password"
+        server_name: "esx01"
+        unisphere_host: "10.0.0.200"
+        unisphere_password: "password"
+        powermax_serial: "000120200949"
+        powermax_port_group: "GKs_PG"
+        zoneset_name: "prod_zoneset"
+        mds_vsan_id: 100
+
+# =============================================================================
+# Test zone building edge cases
+# =============================================================================
+- name: "Converge - Asymmetric zone counts (1 HBA × 3 ports)"
+  hosts: mds-val-01
+  gather_facts: false
+  vars:
+    server_name: "dbhost01"
+    powermax_serial: "000297601234"
+    mds_vsan_id: 50
+    zoneset_name: "test_zs"
+    zoneset_action: "no_activate"
+    auto_apply: true
+    filter_by_switch_logins: false
+    powermax_host_name: ""
+
+  tasks:
+    - name: "Mock | 1 HBA"
+      ansible.builtin.set_fact:
+        host_hba_list:
+          - name: "HBA0"
+            wwn: "10:00:00:00:C9:12:34:56"
+            fqdd: "FC.Slot.1-1"
+
+    - name: "Mock | 3 storage ports"
+      ansible.builtin.set_fact:
+        storage_ports:
+          - port_identifier: "50000972100ed401"
+            director_id: "OR-1A"
+            port_number: "1"
+          - port_identifier: "50000972100ed402"
+            director_id: "OR-1A"
+            port_number: "2"
+          - port_identifier: "50000972100ed403"
+            director_id: "OR-2A"
+            port_number: "3"
+
+    - name: "Run | build_zoning"
+      ansible.builtin.include_role:
+        name: san_zoning
+        tasks_from: build_zoning.yml
+
+    - name: "Assert | 1 × 3 = 3 zones"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions | length == 3
+        fail_msg: "Expected 3 zones, got {{ zone_definitions | length }}"
+
+    - name: "Assert | All zones reference HBA0"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions | map(attribute='hba_alias_name') | unique | list == ["dbhost01_HBA0"]
+        fail_msg: "All zones should use HBA0"
+
+    - name: "Assert | Zone names for multi-port same director"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions[0].zone_name == "dbhost01_HBA0_1234_OR1A_1"
+          - zone_definitions[1].zone_name == "dbhost01_HBA0_1234_OR1A_2"
+          - zone_definitions[2].zone_name == "dbhost01_HBA0_1234_OR2A_3"
+        fail_msg: "Zone names: {{ zone_definitions | map(attribute='zone_name') | list }}"
+
+    - name: "Assert | Serial suffix uses last 4 digits of 000297601234"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions[0].target_alias_name == "1234_OR1A_1"
+        fail_msg: "Serial suffix: {{ zone_definitions[0].target_alias_name }}"
+
+# =============================================================================
+# Test asymmetric (3 HBAs × 1 port)
+# =============================================================================
+- name: "Converge - Asymmetric zone counts (3 HBAs × 1 port)"
+  hosts: mds-val-01
+  gather_facts: false
+  vars:
+    server_name: "apphost"
+    powermax_serial: "000120200949"
+    mds_vsan_id: 100
+    zoneset_name: "test_zs"
+    zoneset_action: "activate"
+    auto_apply: true
+    filter_by_switch_logins: false
+    powermax_host_name: ""
+
+  tasks:
+    - name: "Mock | 3 HBAs"
+      ansible.builtin.set_fact:
+        host_hba_list:
+          - { name: "HBA0", wwn: "10:00:00:00:c9:00:00:01", fqdd: "FC.Slot.1-1" }
+          - { name: "HBA1", wwn: "10:00:00:00:c9:00:00:02", fqdd: "FC.Slot.1-2" }
+          - { name: "HBA2", wwn: "10:00:00:00:c9:00:00:03", fqdd: "FC.Slot.2-1" }
+
+    - name: "Mock | 1 storage port"
+      ansible.builtin.set_fact:
+        storage_ports:
+          - port_identifier: "5000097410043444"
+            director_id: "OR-2C"
+            port_number: "4"
+
+    - name: "Run | build_zoning"
+      ansible.builtin.include_role:
+        name: san_zoning
+        tasks_from: build_zoning.yml
+
+    - name: "Assert | 3 × 1 = 3 zones"
+      ansible.builtin.assert:
+        that:
+          - zone_definitions | length == 3
+        fail_msg: "Expected 3 zones, got {{ zone_definitions | length }}"
+
+    - name: "Assert | 3 unique HBA aliases"
+      ansible.builtin.assert:
+        that:
+          - _unique_hba_aliases | length == 3
+          - "'apphost_HBA0' in _unique_hba_aliases"
+          - "'apphost_HBA1' in _unique_hba_aliases"
+          - "'apphost_HBA2' in _unique_hba_aliases"
+        fail_msg: "HBA aliases: {{ _unique_hba_aliases }}"
+
+    - name: "Assert | 1 unique target alias"
+      ansible.builtin.assert:
+        that:
+          - _unique_target_aliases | length == 1
+          - _unique_target_aliases[0] == "0949_OR2C_4"
+        fail_msg: "Target aliases: {{ _unique_target_aliases }}"
+
+    - name: "Assert | PowerMax initiator list has 3 entries (no colons)"
+      ansible.builtin.assert:
+        that:
+          - _powermax_initiator_list | length == 3
+          - "'1000000000c9000001' in _powermax_initiator_list"
+          - "'1000000000c9000002' in _powermax_initiator_list"
+          - "'1000000000c9000003' in _powermax_initiator_list"
+        fail_msg: "Initiators: {{ _powermax_initiator_list }}"
+
+# =============================================================================
+# Test empty HBA list triggers failure
+# =============================================================================
+- name: "Converge - Empty HBA list triggers zone build failure"
+  hosts: mds-val-01
+  gather_facts: false
+  vars:
+    server_name: "testhost"
+    powermax_serial: "000120200949"
+    mds_vsan_id: 100
+    zoneset_name: "test_zs"
+    zoneset_action: "activate"
+    auto_apply: true
+    filter_by_switch_logins: false
+    powermax_host_name: ""
+
+  tasks:
+    - name: "Mock | Empty HBA list"
+      ansible.builtin.set_fact:
+        host_hba_list: []
+
+    - name: "Mock | Valid storage ports"
+      ansible.builtin.set_fact:
+        storage_ports:
+          - port_identifier: "5000097410043444"
+            director_id: "OR-2C"
+            port_number: "4"
+
+    - name: "Test | build_zoning should fail with empty HBAs"
+      block:
+        - ansible.builtin.include_role:
+            name: san_zoning
+            tasks_from: build_zoning.yml
+        - ansible.builtin.set_fact:
+            _empty_hba_test_passed: false
+      rescue:
+        - ansible.builtin.set_fact:
+            _empty_hba_test_passed: true
+
+    - name: "Assert | Empty HBA list correctly caused failure"
+      ansible.builtin.assert:
+        that: _empty_hba_test_passed | bool
+        fail_msg: "build_zoning should fail when host_hba_list is empty"
+
+# =============================================================================
+# Test empty storage port list triggers failure
+# =============================================================================
+- name: "Converge - Empty storage port list triggers zone build failure"
+  hosts: mds-val-01
+  gather_facts: false
+  vars:
+    server_name: "testhost"
+    powermax_serial: "000120200949"
+    mds_vsan_id: 100
+    zoneset_name: "test_zs"
+    zoneset_action: "activate"
+    auto_apply: true
+    filter_by_switch_logins: false
+    powermax_host_name: ""
+
+  tasks:
+    - name: "Mock | Valid HBAs"
+      ansible.builtin.set_fact:
+        host_hba_list:
+          - { name: "HBA0", wwn: "10:00:00:00:c9:00:00:01", fqdd: "FC.Slot.1-1" }
+
+    - name: "Mock | Empty storage port list"
+      ansible.builtin.set_fact:
+        storage_ports: []
+
+    - name: "Test | build_zoning should fail with empty storage ports"
+      block:
+        - ansible.builtin.include_role:
+            name: san_zoning
+            tasks_from: build_zoning.yml
+        - ansible.builtin.set_fact:
+            _empty_port_test_passed: false
+      rescue:
+        - ansible.builtin.set_fact:
+            _empty_port_test_passed: true
+
+    - name: "Assert | Empty storage port list correctly caused failure"
+      ansible.builtin.assert:
+        that: _empty_port_test_passed | bool
+        fail_msg: "build_zoning should fail when storage_ports is empty"

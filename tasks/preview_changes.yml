@@ -1,0 +1,96 @@
+---
+# =============================================================================
+# san_zoning role - Step 3b: Preview Proposed Changes
+# =============================================================================
+# Renders the full NX-OS configuration that would be applied to the MDS
+# switch, displays it to the operator along with the PowerMax host creation
+# details, and saves the config to a local file for review.
+#
+# This task always runs (both auto_apply=true and auto_apply=false).
+# The difference is that when auto_apply=false, a pause prompt follows.
+# =============================================================================
+
+- name: Render proposed NX-OS configuration from template
+  ansible.builtin.template:
+    src: zone_config.j2
+    dest: "{{ preview_output_dir }}/{{ server_name }}_{{ inventory_hostname }}_zone_plan.cfg"
+    mode: "0644"
+  delegate_to: localhost
+  changed_when: false
+  register: _rendered_config
+
+- name: Read rendered config file for display
+  ansible.builtin.slurp:
+    src: "{{ preview_output_dir }}/{{ server_name }}_{{ inventory_hostname }}_zone_plan.cfg"
+  delegate_to: localhost
+  register: _config_file
+
+- name: Set proposed config as fact for display
+  ansible.builtin.set_fact:
+    _proposed_config: "{{ _config_file.content | b64decode }}"
+
+- name: Display proposed changes
+  ansible.builtin.debug:
+    msg: |
+
+      ######################################################################
+      #  PROPOSED CHANGES - REVIEW BEFORE APPLYING
+      ######################################################################
+      #
+      #  Server:       {{ server_name }}
+      #  Switch:       {{ inventory_hostname }}
+      #  PowerMax:     {{ powermax_serial }} / Port Group: {{ powermax_port_group }}
+      #  VSAN:         {{ mds_vsan_id }}
+      #  Zoneset:      {{ zoneset_name }}
+      #  Auto-apply:   {{ auto_apply | bool }}
+      #  FLOGI filter: {{ filter_by_switch_logins | bool }}
+      #
+      #  Config saved: {{ preview_output_dir }}/{{ server_name }}_{{ inventory_hostname }}_zone_plan.cfg
+      #
+      ######################################################################
+
+      ==================== PowerMax Host Creation ====================
+
+      Host name:     {{ _resolved_host_name }}
+      Array:         {{ powermax_serial }}
+      Initiators ({{ _powermax_initiator_list | length }}, no-colon format for PowerMax):
+      {% for wwn in _powermax_initiator_list %}
+        {{ wwn }}
+      {% endfor %}
+
+      dellemc.powermax.host:
+        host_name: {{ _resolved_host_name }}
+        initiators: {{ _powermax_initiator_list }}
+        initiator_state: present-in-host
+        state: present
+
+      ==================== Cisco MDS Zoning ==========================
+
+      {{ _proposed_config }}
+
+- name: Display change summary
+  ansible.builtin.debug:
+    msg: |
+      --- Change Summary ---
+
+      PowerMax host to create/update:
+        Host:       {{ _resolved_host_name }} on array {{ powermax_serial }}
+        Initiators: {{ _powermax_initiator_list | join(', ') }}
+
+      Device-aliases to create:
+        Host HBAs ({{ zone_definitions | unique(attribute='hba_alias_name') | list | length }}):
+      {% for alias in zone_definitions | unique(attribute='hba_alias_name') %}
+          {{ alias.hba_alias_name }}  pwwn {{ alias.hba_wwn }}
+      {% endfor %}
+        Storage Ports ({{ zone_definitions | unique(attribute='target_alias_name') | list | length }}):
+      {% for alias in zone_definitions | unique(attribute='target_alias_name') %}
+          {{ alias.target_alias_name }}  pwwn {{ alias.target_wwn }}
+      {% endfor %}
+
+      Zones to create ({{ zone_definitions | length }}):
+      {% for z in zone_definitions %}
+          {{ z.zone_name }}  [{{ z.hba_alias_name }} <-> {{ z.target_alias_name }}]
+      {% endfor %}
+
+      Zoneset to update: {{ zoneset_name }} (vsan {{ mds_vsan_id }})
+      Zoneset activation: {{ 'Yes' if zoneset_action == 'activate' else 'No (manual activation required)' }}
