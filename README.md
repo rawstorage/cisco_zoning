@@ -1,13 +1,37 @@
-# =============================================================================
 # san_zoning - Ansible Role
-# =============================================================================
-# Automated FC SAN zoning: Dell OpenManage HBA discovery + PowerMax port
-# group lookup + Cisco MDS zone configuration.
-#
-# Author: @rawstorage
-# =============================================================================
 
-## Disclaimer
+**Automated FC SAN zoning: Dell OpenManage HBA discovery + PowerMax port group lookup + Cisco MDS zone configuration**
+
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![Ansible](https://img.shields.io/badge/Ansible-2.14%2B-blue.svg)](https://docs.ansible.com/)
+[![PowerMax](https://img.shields.io/badge/PowerMax-10.3%2B-green.svg)](https://www.dell.com/en-us/storage/powermax)
+
+**Author:** @rawstorage
+
+---
+
+## 📋 Table of Contents
+
+- [Disclaimer](#-disclaimer)
+- [Overview](#-overview)
+- [Plan / Apply Workflow](#-plan--apply-workflow)
+- [Naming Convention](#-naming-convention)
+- [Requirements](#-requirements)
+- [Role Variables](#-role-variables)
+- [Usage](#-usage)
+- [PowerMax API Details](#-powermax-api-details)
+- [PowerMax Host Creation](#-powermax-host-creation)
+- [MDS Configuration Generated](#-mds-configuration-generated)
+- [Template](#-template)
+- [Dual-Fabric SAN Support](#-dual-fabric-san-support-san-a--san-b)
+- [Troubleshooting](#-troubleshooting)
+- [Testing (Molecule)](#-testing-molecule)
+- [License](#-license)
+- [Author](#-author)
+
+---
+
+## ⚠️ Disclaimer
 
 This Ansible role is provided as an example implementation for reference 
 purposes only. Users are responsible for thoroughly testing the role in a safe, 
@@ -19,7 +43,7 @@ The author accepts no liability for any damages, data loss,
 service disruptions, or other consequences resulting from the use or 
 modification of this role. Use at your own risk.
 
-## Overview
+## 📖 Overview
 
 This Ansible role automates the complete FC SAN provisioning and zoning workflow:
 
@@ -57,7 +81,7 @@ This Ansible role automates the complete FC SAN provisioning and zoning workflow
 
 
 
-## Plan / Apply Workflow
+## 🔄 Plan / Apply Workflow
 
 By default the role runs in **interactive** mode - it gathers all data,
 builds the zone plan, shows you exactly what will be done to both
@@ -103,14 +127,14 @@ PowerMax and the MDS switch, and waits for you to confirm.
  Step 5:    Apply zones to MDS immediately
 ```
 
-### When to use each mode
+### 🎯 When to use each mode
 
 | Mode | `auto_apply` | Use case |
 |------|-------------|----------|
 | Interactive (default) | `false` | First runs, unfamiliar environments, production |
 | Auto-apply | `true` | Trusted environments, CI/CD pipelines, bulk provisioning |
 
-### Switching modes
+### 🔧 Switching modes
 
 ```bash
 # Interactive (default) - review and confirm
@@ -122,7 +146,7 @@ ansible-playbook site.yml -i inventory.yml -e auto_apply=true
 # Or set it permanently in your playbook/group_vars
 ```
 
-## Naming Convention
+## 🏷️ Naming Convention
 
 The role uses the **Host_HBA_Dir_Port** naming pattern:
 
@@ -141,11 +165,11 @@ esx01_HBA1_0949_OR2C_4    (HBA1 <-> OR-2C:4)
 esx01_HBA1_0949_OR1C_0    (HBA1 <-> OR-1C:0)
 ```
 
-## Requirements
+## 📦 Requirements
 
 Minimum Unisphere for PowerMax version: 10.3
 
-### Ansible Collections
+### 📚 Ansible Collections
 
 ```bash
 ansible-galaxy collection install dellemc.openmanage
@@ -154,22 +178,22 @@ ansible-galaxy collection install cisco.nxos
 ansible-galaxy collection install ansible.netcommon
 ```
 
-### Minimum Versions
+### 🔢 Minimum Versions
 
 - Ansible >= 2.14
 - dellemc.openmanage >= 7.0.0
 - dellemc.powermax >= 3.0.0
 - cisco.nxos >= 5.0.0
 
-### Infrastructure
+### 🏗️ Infrastructure
 
 - Dell server with iDRAC and FC HBA(s) installed
 - Dell PowerMax with Unisphere for PowerMax (REST API enabled)
 - Cisco MDS switch with NX-API or SSH access
 
-## Role Variables
+## ⚙️ Role Variables
 
-### Required Variables
+### ✅ Required Variables
 
 | Variable | Description | Example |
 |----------|-------------|---------|
@@ -183,7 +207,7 @@ ansible-galaxy collection install ansible.netcommon
 | `zoneset_name` | Active zoneset to append zones to | `prod_zoneset` |
 | `mds_vsan_id` | VSAN ID for zone creation | `100` |
 
-### Optional Variables
+### 🛠️ Optional Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -197,9 +221,9 @@ ansible-galaxy collection install ansible.netcommon
 | `unisphere_verifycert` | `false` | Validate Unisphere TLS certificate |
 | `zoneset_action` | `activate` | Set to `no_activate` to skip zoneset activation |
 
-## Usage
+## 🚀 Usage
 
-### Example Playbook
+### 📄 Example Playbook
 
 ```yaml
 ---
@@ -233,7 +257,7 @@ ansible-galaxy collection install ansible.netcommon
         zoneset_action: "activate"
 ```
 
-### Example Inventory (Single Switch)
+### 🔌 Example Inventory (Single Switch)
 
 ```yaml
 # inventory.yml
@@ -251,7 +275,7 @@ all:
           ansible_become_method: enable
 ```
 
-### Example Inventory (Dual-Fabric SAN-A / SAN-B)
+### 🔌 Example Inventory (Dual-Fabric SAN-A / SAN-B)
 
 ```yaml
 # inventory.yml - dual-fabric setup
@@ -282,7 +306,7 @@ all:
           zoneset_name: "fabric_b_zoneset"
 ```
 
-### Running the Playbook
+### ▶️ Running the Playbook
 
 ```bash
 # Interactive mode (default) - review plan, confirm, then apply
@@ -304,7 +328,7 @@ ansible-playbook site.yml -i inventory.yml -v
 ansible-playbook site.yml -i inventory.yml --ask-vault-pass
 ```
 
-## PowerMax API Details
+## 🔌 PowerMax API Details
 
 The role queries the Unisphere Enhanced REST API at:
 
@@ -320,7 +344,7 @@ The `port_identifier` field in each port object contains the FC WWN of the
 storage port, which is used as the target PWWN in device-alias and zone
 definitions.
 
-### Example API Response (port group with 2 ports)
+### 📊 Example API Response (port group with 2 ports)
 
 ```json
 {
@@ -347,14 +371,14 @@ definitions.
 }
 ```
 
-## PowerMax Host Creation
+## 🖥️ PowerMax Host Creation
 
 The role creates (or updates) a host object on the PowerMax array using the
 `dellemc.powermax.host` module. The HBA initiator WWNs discovered from
 iDRAC are passed in **raw hex format without colons**, as required by the
 module.
 
-### WWN Format Handling
+### 🔢 WWN Format Handling
 
 Different systems use different WWN formats. The role normalises everything:
 
@@ -378,7 +402,7 @@ dellemc.powermax.host:
 If the host already exists on the array, new initiators are added without
 removing existing ones (`initiator_state: present-in-host`).
 
-## MDS Configuration Generated
+## ⚡ MDS Configuration Generated
 
 The role generates and applies the following NX-OS configuration:
 
@@ -416,13 +440,13 @@ zoneset name prod_zoneset vsan 100
 zoneset activate name prod_zoneset vsan 100
 ```
 
-## Template
+## 📝 Template
 
 The role includes a Jinja2 template (`templates/zone_config.j2`) that can
 generate a full NX-OS configuration preview. This is useful for auditing
 or manual review before applying changes.
 
-## Dual-Fabric SAN Support (SAN-A / SAN-B)
+## 🔀 Dual-Fabric SAN Support (SAN-A / SAN-B)
 
 In a typical dual-fabric SAN environment, redundancy is achieved by connecting
 each host HBA to a different fabric and each PowerMax director pair to different
@@ -449,7 +473,7 @@ The role supports this natively using Ansible's inventory-based host targeting:
 3. **Each switch gets only its fabric's zones** - SAN-A gets zones for
    HBA0 x {OR-2C:4, OR-1C:0}. SAN-B gets zones for HBA1 x {OR-2D:4, OR-1D:0}.
 
-### Dual-Fabric Example
+### 💡 Dual-Fabric Example
 
 With 2 HBAs and 4 storage ports split across two fabrics:
 
@@ -465,7 +489,7 @@ Without FLOGI filtering (`filter_by_switch_logins: false`), you would get
 8 zones on each switch (all 2x4 combinations), including cross-fabric zones
 that would never work.
 
-### Per-Switch Variables
+### 🔧 Per-Switch Variables
 
 Variables like `zoneset_name` and `mds_vsan_id` can differ between fabrics.
 Use Ansible `host_vars` in the inventory:
@@ -483,7 +507,7 @@ mds_switches:
       mds_vsan_id: 200
 ```
 
-### FLOGI Database
+### 📊 FLOGI Database
 
 The role parses `show flogi database vsan <id>` output which looks like:
 
@@ -498,34 +522,34 @@ The PORT NAME column contains the PWWN which is matched against the
 discovered HBA and storage port WWNs. Run with `-v` to see the raw
 FLOGI output and filtering results.
 
-## Troubleshooting
+## 🔍 Troubleshooting
 
-### No FC ports found from iDRAC
+### ❌ No FC ports found from iDRAC
 
 - Verify the server has FC HBAs installed
 - Check iDRAC firmware version (the FC port key name may vary)
 - Run with `-v` to see raw iDRAC response keys
 - Ensure FC ports are cabled and linked up
 
-### Port group not found on PowerMax
+### ❌ Port group not found on PowerMax
 
 - Verify `powermax_serial` and `powermax_port_group` values
 - Test the API URL directly in a browser or curl
 - Check Unisphere credentials and network connectivity
 
-### MDS connection failures
+### ❌ MDS connection failures
 
 - Ensure NX-API or SSH is enabled on the MDS switch
 - Verify `ansible_network_os`, `ansible_connection`, and credentials
 - Test with `ansible mds-switch-01 -m cisco.nxos.nxos_facts -i inventory.yml`
 
-### Device-alias commit failures
+### ❌ Device-alias commit failures
 
 - Some MDS configurations use `device-alias mode enhanced` which requires
   explicit commit (the role includes this step)
 - Check for conflicting device-alias names already in the database
 
-### FLOGI filtering shows no ports on a switch
+### ⚠️ FLOGI filtering shows no ports on a switch
 
 - This is **normal** in a dual-fabric setup - each switch only sees its own
   fabric's devices. The role skips zoning gracefully for that switch.
@@ -536,7 +560,7 @@ FLOGI output and filtering results.
   - Run `show flogi database vsan <id>` manually on the switch to verify
 - Run the playbook with `-v` to see the raw FLOGI output and filtering details
 
-### Zoning skipped on both switches
+### ⚠️ Zoning skipped on both switches
 
 - If all steps are skipped on both switches, the HBA and/or storage port
   WWNs are not being found in the FLOGI database. Common causes:
@@ -546,20 +570,20 @@ FLOGI output and filtering results.
   - Set `filter_by_switch_logins: false` to bypass FLOGI filtering and
     create zones for all port combinations (useful for debugging)
 
-## Testing (Molecule)
+## 🧪 Testing (Molecule)
 
 The role includes a comprehensive [Molecule](https://molecule.readthedocs.io/)
 test suite with three scenarios. All tests use the `delegated` driver (no
 Docker/Podman required) and mock external module calls so they can run
 anywhere without real hardware.
 
-### Prerequisites
+### 📋 Prerequisites
 
 ```bash
 pip install molecule ansible-core
 ```
 
-### Running Tests
+### ▶️ Running Tests
 
 ```bash
 cd roles/san_zoning
@@ -579,7 +603,7 @@ molecule converge
 molecule converge -s dual_fabric
 ```
 
-### Scenarios
+### 📋 Scenarios
 
 | Scenario | What it tests |
 |----------|--------------|
@@ -587,7 +611,7 @@ molecule converge -s dual_fabric
 | `dual_fabric` | FLOGI-based port filtering: FLOGI output parsing, per-fabric HBA/port filtering, cross-fabric isolation (SAN-A gets only Fabric A zones), `_skip_switch_zoning` flag when no ports match, partial match (HBA matches but no storage ports), empty FLOGI results |
 | `validation` | Variable validation and edge cases: missing required variables trigger assertion failures, empty HBA/port lists trigger build failures, asymmetric zone counts (1x3, 3x1), multi-port same-director naming, serial suffix extraction |
 
-### Test Architecture
+### 🏗️ Test Architecture
 
 Since the role interacts with real hardware (Dell iDRAC, PowerMax Unisphere,
 Cisco MDS switches), the molecule tests use **mock data injection**:
@@ -601,10 +625,10 @@ Cisco MDS switches), the molecule tests use **mock data injection**:
 4. Assertions verify zone definitions, WWN formats, naming conventions, and
    edge-case handling
 
-## License
+## 📜 License
 
 Apache-2.0
 
-## Author
+## 👤 Author
 
 paule.martin@dell.com
